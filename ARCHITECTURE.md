@@ -288,6 +288,9 @@ Sistema OBA/
     │   │   ├── auth/login/route.ts     ← Endpoint same-origin de login com gravação segura de cookies
     │   │   ├── bladers/[id]/avatar/route.ts ← Proxy same-origin de avatar para renderização PNG sem taint
     │   │   ├── bladers/[id]/card/route.ts ← Endpoint público do Card do Blader
+    │   │   ├── public/
+    │   │   │   ├── home-live/route.ts  ← Status ao vivo da Home cacheado na CDN (s-maxage=10)
+    │   │   │   └── tournaments/[slug]/live/route.ts ← Payload enxuto ao vivo para espectadores/telão cacheado na CDN (s-maxage=5)
     │   │   ├── stats/head-to-head/route.ts ← Endpoint JSON de confrontos diretos (H2H) entre Bladers
     │   │   └── torneios/[id]/
     │   │       ├── live-combo-labels/route.ts ← Labels compactos dos combos já usados no Telão TV (restrito a ongoing/finished)
@@ -376,6 +379,7 @@ Sistema OBA/
     │   ├── pix.ts                      ← Gerador PIX estático EMVCo/BACEN (BR Code + CRC16) e formatador BRL
     │   ├── podium-card-canvas.ts       ← Renderizador Canvas 2D do Card de Pódio (1º-3º, fotos, combos iniciais e Líder Suíço)
     │   ├── ranking-card-canvas.ts      ← Renderizador Canvas 2D do Card Top 10 Ranking Geral + helpers de avatar no canvas
+    │   ├── realtime-debounce.ts        ← Utilitário de debounce + jitter aleatório e single-flight para canais Realtime
     │   ├── receipt-upload.ts           ← Compressão client-side e upload privado no bucket receipts
     │   ├── tournament-card-canvas.ts   ← Renderizador Canvas 2D e legenda de cards de torneio OBA (4:5, 1:1, 9:16) + QR Code
     │   ├── utils.ts                    ← Helper cn()
@@ -391,6 +395,7 @@ Sistema OBA/
     │   │   ├── league.ts
     │   │   ├── parts.ts
     │   │   ├── podium-card.ts
+    │   │   ├── public-live.ts              ← Queries públicas enxutas (sem dados sensíveis) para endpoints CDN ao vivo
     │   │   ├── ranking-recalc.ts
     │   │   ├── registrations.ts
     │   │   ├── stats.ts
@@ -399,9 +404,11 @@ Sistema OBA/
     │   └── supabase/
     │       ├── admin.ts                ← Admin client Supabase (Service Role, uso exclusivo server-side)
     │       ├── client.ts               ← Browser client Supabase
-    │       ├── proxy.ts                ← Helper de atualização e proteção de sessão para o proxy
+    │       ├── proxy.ts                ← Helper de atualização e proteção de sessão para o proxy (zero Auth em rotas públicas)
+    │       ├── public.ts               ← Client Supabase anônimo stateless (sem cookies()) para endpoints cacheados na CDN
     │       ├── route-cookies.ts        ← Helper compartilhado de cookies e getRequestOrigin()
-    │       └── server.ts               ← Server client Supabase (SSR cookies)
+    │       ├── server.ts               ← Server client Supabase (SSR cookies)
+    │       └── session-cookie.ts       ← Leitura leve de cookie de sessão (React.cache) para Navbar e rotas públicas SSR
     └── types/
         ├── database.ts                 ← Tipos estritos do banco Supabase
         └── domain.ts                   ← Tipos semânticos de negócio e labels
@@ -435,11 +442,24 @@ Sistema OBA/
 ## 🔐 Autenticação e Proteção de Rotas (`proxy.ts`)
 
 - O Next.js 16 descontinuou o `middleware.ts` e padronizou o `src/proxy.ts`.
-- O `src/proxy.ts` (via `updateSession` em `src/lib/supabase/proxy.ts` e `src/lib/auth-roles.ts`) intercepta `/admin/*` permitindo acesso total a `app_metadata.role = 'admin'`, acesso restrito a `/admin/arenas` e `/admin/arena/[id]` para `app_metadata.role = 'judge'` (redirecionando outras rotas `/admin/*` para `/admin/arenas`) e redirecionando `blader`/não-admins para `/meu-painel`; também protege `/meu-painel/*` exigindo usuário autenticado.
+- O `src/proxy.ts` ignora rotas estáticas, manifests, APIs públicas (`/api/public/*`, `/api/stats/*`, `/api/bladers/*`) e, em `updateSession` (`src/lib/supabase/proxy.ts`), **não** dispara `supabase.auth.getUser()` em páginas públicas (`/`, `/torneios/*`, `/bladers`, `/estatisticas`, `/torneios/[slug]/telao`).
+- Rotas protegidas (`/admin/*` e `/meu-painel/*`) verificam primeiro a presença de cookie de sessão (`hasSupabaseAuthCookie`) e executam validação estrita via `supabase.auth.getUser()` + `app_metadata.role`: acesso total a `'admin'`, acesso restrito a `/admin/arenas` e `/admin/arena/[id]` para `'judge'`, e redirect de não-admins para `/meu-painel`.
+- Nas rotas públicas SSR (`PublicLayout` e `/torneios/[slug]`), a identificação opcional do usuário usa `getPublicSessionUser()` (`React.cache` + verificação de cookie via `getSession()`), zerando requisições ao Supabase Auth para visitantes anônimos.
 - As políticas de **RLS** no PostgreSQL validam permissões exclusivamente via `auth.jwt() -> 'app_metadata' ->> 'role'` através das funções `public.get_user_role()`, `public.is_admin()` e `public.is_judge()` (Migration `014`, sem nunca confiar em `user_metadata`).
 - O helper `getRequestOrigin` (`src/lib/supabase/route-cookies.ts`) resolve a origem real do request (`host` / `x-forwarded-host`, convertendo `0.0.0.0` em `localhost`) para callbacks OAuth e redirects.
 - O login (`/auth/login`) oferece **Entrar com Google (OAuth)** além de E-mail/Senha (`POST /api/auth/login`) e recuperação de senha, com página pública de privacidade em `/privacidade`.
 - O fluxo de **convite de novos admins e recuperação de senha** utiliza `/auth/callback` (PKCE `?code=` e OTP `?token_hash=`), o listener global `AuthHashListener` (tokens em `#access_token=` ou parâmetros na raiz), a tela `/auth/definir-senha` e a opção **"Esqueceu a senha?"** em `/auth/login`.
+
+---
+
+## ⚡ Performance, Cache CDN e Realtime Blindado
+
+- **Endpoints Públicos Cacheados na Borda (Vercel CDN):**
+  - `GET /api/public/tournaments/[slug]/live` (`Cache-Control: public, s-maxage=5, stale-while-revalidate=10`) consolida status do torneio, arenas, partidas, ranking Suíço, Top Cut e últimos lances em 1 resposta enxuta via `createPublicClient()` (`src/lib/supabase/public.ts`), garantindo que dezenas/centenas de espectadores simultâneos consumam a CDN com no máximo 1 hit no banco a cada 5s.
+  - `GET /api/public/home-live` (`Cache-Control: public, s-maxage=10, stale-while-revalidate=20`) serve o banner ao vivo da Home (`HomeLiveTournamentBanner.tsx`).
+- **Espectadores sem Realtime:** `PublicTournamentLive.tsx`, `ComboReassemblyClient.tsx` e `HomeLiveTournamentBanner.tsx` não abrem canais Supabase Realtime nem disparam `router.refresh()`. Utilizam polling leve (`9s`–`15s`) nos endpoints cacheados apenas enquanto `status === "ongoing"` e pausam automaticamente em abas ocultas (`document.visibilityState === "hidden"`), retomando imediatamente no `visibilitychange` / `online`.
+- **Realtime Operacional Endurecido:** Mantido exclusivamente para Juízes (`/admin/arena/[id]`), Admins (`/admin/arenas` e `/admin/torneios/[id]/chaveamento`) e Telão (`/torneios/[slug]/telao`), protegido por `createDebouncedRefetch` (`src/lib/realtime-debounce.ts`, debounce `650–700ms` + jitter `300–350ms` + controle *single-flight*), guarda anti-eco no `RefereeScoreboard` e fallback de polling no `BroadcastBoardClient` apenas quando o canal Realtime não está `"live"`.
+- **Queries Enxutas e Deduplicação SSR:** `arena-queries.ts`, `tournament-queries.ts`, `tournament-live.ts` e `league.ts` utilizam projeções explícitas sem `select("*")` desnecessário (`SLIM_BLADER_SELECT`, `SLIM_TOURNAMENT_SELECT`, etc.), reutilização de combos em `RefereeScoreboard` enquanto o `matchId` não muda, e `getTournamentBySlug` memoizado com `React.cache`.
 
 ---
 

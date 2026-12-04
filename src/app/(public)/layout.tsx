@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { getPublicSessionUser } from "@/lib/supabase/session-cookie";
 import { getUserRoleFromUser } from "@/lib/auth-roles";
 import { Navbar, type NavbarUserInfo } from "@/components/layout/Navbar";
 import { Footer } from "@/components/layout/Footer";
@@ -11,12 +12,10 @@ export default async function PublicLayout({
   let navUser: NavbarUserInfo | null = null;
 
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const user = await getPublicSessionUser();
 
     if (user) {
+      const supabase = await createClient();
       const role = getUserRoleFromUser(user);
       const isAdmin = role === "admin";
       const isJudge = role === "judge";

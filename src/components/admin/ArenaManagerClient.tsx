@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   Radio,
   PlusCircle,
@@ -38,6 +37,7 @@ import {
   updateArenaStatusAction,
 } from "@/app/admin/arena/actions";
 import { createClient } from "@/lib/supabase/client";
+import { createDebouncedRefetch } from "@/lib/realtime-debounce";
 import { fetchArenasOverview } from "@/lib/services/arena-queries";
 import {
   ARENA_STATUS_LABELS,
@@ -60,7 +60,6 @@ export function ArenaManagerClient({
   bladers,
   canManageArenas = true,
 }: ArenaManagerClientProps) {
-  const router = useRouter();
   const toast = useToast();
   const supabase = React.useMemo(() => createClient(), []);
 
@@ -109,20 +108,29 @@ export function ArenaManagerClient({
   }, [supabase]);
 
   React.useEffect(() => {
+    const debounced = createDebouncedRefetch(refreshArenas, {
+      debounceMs: 700,
+      jitterMs: 350,
+    });
+    const filterOpts =
+      selectedTournamentId !== "all"
+        ? { filter: `tournament_id=eq.${selectedTournamentId}` }
+        : {};
+
     const channel = supabase
-      .channel("admin-arenas-board")
+      .channel(`admin-arenas-board-${selectedTournamentId}`)
       .on(
         "postgres_changes",
-        { event: "*", schema: "public", table: "arenas" },
+        { event: "*", schema: "public", table: "arenas", ...filterOpts },
         () => {
-          void refreshArenas();
+          debounced.schedule();
         }
       )
       .on(
         "postgres_changes",
-        { event: "*", schema: "public", table: "matches" },
+        { event: "*", schema: "public", table: "matches", ...filterOpts },
         () => {
-          void refreshArenas();
+          debounced.schedule();
         }
       )
       .subscribe((status) => {
@@ -136,9 +144,10 @@ export function ArenaManagerClient({
       });
 
     return () => {
+      debounced.cancel();
       void supabase.removeChannel(channel);
     };
-  }, [supabase, refreshArenas]);
+  }, [supabase, refreshArenas, selectedTournamentId]);
 
   const filteredArenas = React.useMemo(() => {
     if (selectedTournamentId === "all") return arenas;
@@ -172,7 +181,6 @@ export function ArenaManagerClient({
       setSelectedTournamentId(result.arena.tournament_id);
     }
     await refreshArenas();
-    router.refresh();
   };
 
   const handleToggleMaintenance = async (arena: Arena) => {

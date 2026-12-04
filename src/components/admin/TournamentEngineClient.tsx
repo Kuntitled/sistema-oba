@@ -48,6 +48,7 @@ import {
   computeSwissStandings,
 } from "@/lib/engine/tournament-engine";
 import { createClient } from "@/lib/supabase/client";
+import { createDebouncedRefetch } from "@/lib/realtime-debounce";
 import { fetchTournamentEngineSnapshot } from "@/lib/services/tournament-queries";
 import { comboRowToSelection } from "@/lib/combo-rules";
 import { AdminDecklistDialog } from "@/components/admin/AdminDecklistDialog";
@@ -214,6 +215,11 @@ export function TournamentEngineClient({
   }, [supabase, initialTournament.id]);
 
   React.useEffect(() => {
+    const debounced = createDebouncedRefetch(refreshSnapshot, {
+      debounceMs: 700,
+      jitterMs: 350,
+    });
+
     const channel = supabase
       .channel(`tournament-engine-${initialTournament.id}`)
       .on(
@@ -225,7 +231,7 @@ export function TournamentEngineClient({
           filter: `tournament_id=eq.${initialTournament.id}`,
         },
         () => {
-          void refreshSnapshot();
+          debounced.schedule();
         }
       )
       .on(
@@ -237,7 +243,7 @@ export function TournamentEngineClient({
           filter: `tournament_id=eq.${initialTournament.id}`,
         },
         () => {
-          void refreshSnapshot();
+          debounced.schedule();
         }
       )
       .on(
@@ -249,7 +255,7 @@ export function TournamentEngineClient({
           filter: `tournament_id=eq.${initialTournament.id}`,
         },
         () => {
-          void refreshSnapshot();
+          debounced.schedule();
         }
       )
       .on(
@@ -264,7 +270,7 @@ export function TournamentEngineClient({
             (newMatchId && matchIdsRef.current.has(newMatchId)) ||
             (oldMatchId && matchIdsRef.current.has(oldMatchId))
           ) {
-            void refreshSnapshot();
+            debounced.schedule();
           }
         }
       )
@@ -279,6 +285,7 @@ export function TournamentEngineClient({
       });
 
     return () => {
+      debounced.cancel();
       void supabase.removeChannel(channel);
     };
   }, [supabase, initialTournament.id, refreshSnapshot]);
@@ -1556,7 +1563,6 @@ export function TournamentEngineClient({
         tournamentStatus={tournament.status}
         onSaved={async () => {
           await refreshSnapshot();
-          router.refresh();
         }}
       />
 

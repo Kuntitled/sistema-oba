@@ -1,6 +1,11 @@
+import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { sortSeasonRankingEntries } from "@/lib/engine/tournament-engine";
-import { isMissingTableError } from "@/lib/services/arena-queries";
+import {
+  SLIM_BLADER_SELECT,
+  isMissingTableError,
+  toSlimBladerRow,
+} from "@/lib/services/arena-queries";
 import { getRulesets } from "@/lib/services/parts";
 import type {
   Blader,
@@ -143,12 +148,28 @@ export async function getSeasonRanking(
       const bladerIds = (legacyRows ?? []).map((r) => r.blader_id);
       const { data: bladerRows } =
         bladerIds.length > 0
-          ? await supabase.from("bladers").select("*").in("id", bladerIds)
-          : { data: [] as BladerRow[] };
+          ? await supabase
+              .from("bladers")
+              .select(SLIM_BLADER_SELECT)
+              .in("id", bladerIds)
+          : {
+              data: [] as Array<
+                Pick<
+                  BladerRow,
+                  | "id"
+                  | "name"
+                  | "nickname"
+                  | "avatar_url"
+                  | "is_active"
+                  | "created_at"
+                  | "updated_at"
+                >
+              >,
+            };
 
       const bladersById = new Map<string, BladerRow>();
       for (const b of bladerRows ?? []) {
-        bladersById.set(b.id, b);
+        bladersById.set(b.id, toSlimBladerRow(b));
       }
 
       const entries: RankingEntry[] = (legacyRows ?? []).map((r, index) => ({
@@ -218,14 +239,27 @@ export async function getSeasonRanking(
       bladerIds.length > 0
         ? await supabase
             .from("bladers")
-            .select("*")
+            .select(SLIM_BLADER_SELECT)
             .in("id", bladerIds)
             .eq("is_active", true)
-        : { data: [] as BladerRow[] };
+        : {
+            data: [] as Array<
+              Pick<
+                BladerRow,
+                | "id"
+                | "name"
+                | "nickname"
+                | "avatar_url"
+                | "is_active"
+                | "created_at"
+                | "updated_at"
+              >
+            >,
+          };
 
     const bladersById = new Map<string, BladerRow>();
     for (const b of bladerRows ?? []) {
-      bladersById.set(b.id, b);
+      bladersById.set(b.id, toSlimBladerRow(b));
     }
 
     const entries: RankingEntry[] = rows
@@ -309,8 +343,11 @@ export async function getTournaments(): Promise<Tournament[]> {
 
 /**
  * Obtém os detalhes de um torneio específico pelo slug.
+ * Memoizado por requisição (React.cache) para evitar consultas duplicadas entre generateMetadata e Page.
  */
-export async function getTournamentBySlug(slug: string) {
+export const getTournamentBySlug = cache(async function getTournamentBySlug(
+  slug: string
+) {
   try {
     const supabase = await createClient();
 
@@ -328,7 +365,7 @@ export async function getTournamentBySlug(slug: string) {
       tournament.season_id
         ? supabase
             .from("seasons")
-            .select("*")
+            .select("id, year, name, starts_at, ends_at, is_active, created_at, updated_at")
             .eq("id", tournament.season_id)
             .maybeSingle()
         : Promise.resolve({ data: null as Season | null, error: null }),
@@ -354,12 +391,28 @@ export async function getTournamentBySlug(slug: string) {
     const bladerIds = Array.from(new Set(rawResults.map((r) => r.blader_id)));
     const { data: bladerRows } =
       bladerIds.length > 0
-        ? await supabase.from("bladers").select("*").in("id", bladerIds)
-        : { data: [] as BladerRow[] };
+        ? await supabase
+            .from("bladers")
+            .select(SLIM_BLADER_SELECT)
+            .in("id", bladerIds)
+        : {
+            data: [] as Array<
+              Pick<
+                BladerRow,
+                | "id"
+                | "name"
+                | "nickname"
+                | "avatar_url"
+                | "is_active"
+                | "created_at"
+                | "updated_at"
+              >
+            >,
+          };
 
     const bladersById = new Map<string, BladerRow>();
     for (const b of bladerRows ?? []) {
-      bladersById.set(b.id, b);
+      bladersById.set(b.id, toSlimBladerRow(b));
     }
 
     const formattedResults: TournamentResult[] = rawResults.map((r) => ({
@@ -391,7 +444,7 @@ export async function getTournamentBySlug(slug: string) {
     console.error("Exceção ao buscar torneio por slug:", err);
     return null;
   }
-}
+});
 
 /**
  * Obtém todos os Bladers cadastrados com pontuação da temporada ativa.

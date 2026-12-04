@@ -4,17 +4,65 @@ import {
   getRequestIsHttps,
   getRequestOrigin,
 } from "@/lib/supabase/route-cookies";
+import { hasSupabaseAuthCookie } from "@/lib/supabase/session-cookie";
 import {
   canRoleAccessPath,
   getDefaultHomeForRole,
   getUserRoleFromUser,
 } from "@/lib/auth-roles";
 
+function isPublicApiPath(pathname: string): boolean {
+  if (
+    pathname.startsWith("/api/public/") ||
+    pathname.startsWith("/api/stats/") ||
+    pathname.startsWith("/api/bladers/")
+  ) {
+    return true;
+  }
+  return /^\/api\/torneios\/[^/]+\/live-combo-labels$/.test(pathname);
+}
+
+function requiresStrictAuthVerification(pathname: string): boolean {
+  return (
+    pathname.startsWith("/admin") ||
+    pathname.startsWith("/meu-painel") ||
+    pathname.startsWith("/auth")
+  );
+}
+
 /**
- * Atualiza a sessão do Supabase em cada request.
- * Deve ser chamado no middleware.ts principal do Next.js.
+ * Atualiza e valida a sessão do Supabase apenas onde necessário.
+ * Rotas públicas de leitura e APIs públicas não disparam `supabase.auth.getUser()`.
  */
 export async function updateSession(request: NextRequest) {
+  const pathname = request.nextUrl.pathname;
+
+  // APIs públicas e rotas que não exigem autenticação não tocam no servidor Auth
+  if (isPublicApiPath(pathname) || !requiresStrictAuthVerification(pathname)) {
+    return NextResponse.next({ request });
+  }
+
+  const hasAuthCookie = hasSupabaseAuthCookie(request.cookies.getAll());
+  const origin = getRequestOrigin(request);
+
+  // Visitantes sem cookie de sessão em rotas protegidas são redirecionados sem bater no GoTrue
+  if (
+    !hasAuthCookie &&
+    (pathname.startsWith("/meu-painel") || pathname.startsWith("/admin"))
+  ) {
+    const url = new URL("/auth/login", origin);
+    url.searchParams.set(
+      "next",
+      pathname.startsWith("/meu-painel") ? "/meu-painel" : pathname
+    );
+    return NextResponse.redirect(url);
+  }
+
+  // Em /auth/* sem cookie de sessão (ex: /auth/login para anônimo), evita chamada ao Auth
+  if (!hasAuthCookie && pathname.startsWith("/auth")) {
+    return NextResponse.next({ request });
+  }
+
   let supabaseResponse = NextResponse.next({ request });
   const isHttps = getRequestIsHttps(request);
 
@@ -45,13 +93,9 @@ export async function updateSession(request: NextRequest) {
   );
 
   // IMPORTANTE: Não escreva lógica entre createServerClient e getUser().
-  // Um bug sutil pode tornar usuários deslogados aleatoriamente.
   const {
     data: { user },
   } = await supabase.auth.getUser();
-
-  const pathname = request.nextUrl.pathname;
-  const origin = getRequestOrigin(request);
 
   // Protege /meu-painel — exige autenticação (qualquer Blader ou Admin)
   if (!user && pathname.startsWith("/meu-painel")) {

@@ -1,5 +1,15 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { isMissingTableError, isValidUuid } from "@/lib/services/arena-queries";
+import {
+  SLIM_ARENA_SELECT,
+  SLIM_BLADER_SELECT,
+  SLIM_MATCH_GAME_SELECT,
+  SLIM_MATCH_SELECT,
+  SLIM_TOURNAMENT_SELECT,
+  isMissingTableError,
+  isValidUuid,
+  toSlimBladerRow,
+  toSlimTournamentRow,
+} from "@/lib/services/arena-queries";
 import type { Database } from "@/types/database";
 import type {
   Arena,
@@ -39,7 +49,7 @@ export async function fetchTournamentEngineSnapshot(
 
   const { data: tournamentRow, error: tourError } = await supabase
     .from("tournaments")
-    .select("*")
+    .select(SLIM_TOURNAMENT_SELECT)
     .eq("id", tournamentId)
     .maybeSingle();
 
@@ -80,26 +90,26 @@ export async function fetchTournamentEngineSnapshot(
     tournamentRow.season_id
       ? supabase
           .from("seasons")
-          .select("*")
+          .select("id, year, name, starts_at, ends_at, is_active, created_at, updated_at")
           .eq("id", tournamentRow.season_id)
           .maybeSingle()
       : Promise.resolve({ data: null as SeasonRow | null, error: null }),
     supabase
       .from("tournament_participants")
-      .select("*")
+      .select("id, tournament_id, blader_id, seed, is_dropped, created_at")
       .eq("tournament_id", tournamentId)
       .order("seed", { ascending: true, nullsFirst: false })
       .order("created_at", { ascending: true }),
     supabase
       .from("matches")
-      .select("*")
+      .select(SLIM_MATCH_SELECT)
       .eq("tournament_id", tournamentId)
       .order("stage", { ascending: true })
       .order("round", { ascending: true })
       .order("match_number", { ascending: true }),
     supabase
       .from("arenas")
-      .select("*")
+      .select(SLIM_ARENA_SELECT)
       .eq("tournament_id", tournamentId)
       .order("display_order", { ascending: true })
       .order("created_at", { ascending: true }),
@@ -129,7 +139,7 @@ export async function fetchTournamentEngineSnapshot(
     matchIds.length > 0
       ? await supabase
           .from("match_games")
-          .select("*")
+          .select(SLIM_MATCH_GAME_SELECT)
           .in("match_id", matchIds)
           .order("round_number", { ascending: true })
       : { data: [] as MatchGameRow[] };
@@ -146,13 +156,26 @@ export async function fetchTournamentEngineSnapshot(
     bladerIds.size > 0
       ? await supabase
           .from("bladers")
-          .select("*")
+          .select(SLIM_BLADER_SELECT)
           .in("id", Array.from(bladerIds))
-      : { data: [] as BladerRow[] };
+      : {
+          data: [] as Array<
+            Pick<
+              BladerRow,
+              | "id"
+              | "name"
+              | "nickname"
+              | "avatar_url"
+              | "is_active"
+              | "created_at"
+              | "updated_at"
+            >
+          >,
+        };
 
   const bladersById = new Map<string, BladerRow>();
   for (const b of bladerRows ?? []) {
-    bladersById.set(b.id, b);
+    bladersById.set(b.id, toSlimBladerRow(b));
   }
 
   const arenaById = new Map(arenaRows.map((a) => [a.id, a]));
@@ -195,7 +218,7 @@ export async function fetchTournamentEngineSnapshot(
   }));
 
   const tournament: Tournament = {
-    ...tournamentRow,
+    ...toSlimTournamentRow(tournamentRow),
     category: tournamentRow.category ?? "semanal",
     swiss_rounds: tournamentRow.swiss_rounds ?? 4,
     season: seasonRes.data ?? null,

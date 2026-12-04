@@ -32,6 +32,62 @@ export function isMissingTableError(
   );
 }
 
+export const SLIM_BLADER_SELECT =
+  "id, name, nickname, avatar_url, is_active, created_at, updated_at" as const;
+
+export const SLIM_TOURNAMENT_SELECT =
+  "id, season_id, ruleset_id, name, slug, location, location_url, event_date, event_time, category, format, swiss_rounds, top_cut_size, status, registration_status, entry_fee, max_players, created_by, created_at, updated_at" as const;
+
+export const SLIM_PART_SELECT =
+  "id, name, aliases, part_type, line, is_simple_ratchet, requires_simple_ratchet, blocks_bit, is_active, created_at, updated_at" as const;
+
+export const SLIM_ARENA_SELECT =
+  "id, tournament_id, name, display_order, status, current_match_id, created_at, updated_at" as const;
+
+export const SLIM_MATCH_SELECT =
+  "id, tournament_id, arena_id, round, match_number, stage, bracket_label, player1_id, player2_id, player1_score, player2_score, target_score, winner_id, status, is_bye, is_tiebreaker, next_match_id, next_match_slot, loser_next_match_id, loser_next_match_slot, started_at, finished_at, created_at, updated_at" as const;
+
+export const SLIM_MATCH_GAME_SELECT =
+  "id, match_id, round_number, scoring_player_id, finish_type, points_awarded, player1_combo_id, player2_combo_id, created_at" as const;
+
+export function toSlimBladerRow(row: {
+  id: string;
+  name: string;
+  nickname: string;
+  avatar_url: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}): BladerRow {
+  return {
+    ...row,
+    user_id: null,
+    city: null,
+    bio: null,
+    favorite_anime: null,
+    favorite_system: null,
+    favorite_blade_id: null,
+    favorite_lock_chip_id: null,
+    favorite_over_blade_id: null,
+    favorite_assist_blade_id: null,
+    favorite_ratchet_id: null,
+    favorite_bit_id: null,
+  };
+}
+
+export function toSlimTournamentRow(
+  row: Omit<TournamentRow, "description" | "prize_info"> & {
+    description?: string | null;
+    prize_info?: string | null;
+  }
+): TournamentRow {
+  return {
+    ...row,
+    description: row.description ?? null,
+    prize_info: row.prize_info ?? null,
+  };
+}
+
 function hydrateMatch(
   match: MatchRow,
   bladersById: Map<string, BladerRow>
@@ -60,11 +116,11 @@ async function fetchBladersMap(
 
   const { data } = await supabase
     .from("bladers")
-    .select("*")
+    .select(SLIM_BLADER_SELECT)
     .in("id", Array.from(bladerIds));
 
   for (const b of data ?? []) {
-    map.set(b.id, b);
+    map.set(b.id, toSlimBladerRow(b));
   }
   return map;
 }
@@ -75,7 +131,7 @@ export async function fetchArenasOverview(
 ): Promise<{ arenas: Arena[]; schemaMissing: boolean }> {
   let query = supabase
     .from("arenas")
-    .select("*")
+    .select(SLIM_ARENA_SELECT)
     .order("display_order", { ascending: true })
     .order("created_at", { ascending: true });
 
@@ -109,15 +165,18 @@ export async function fetchArenasOverview(
   );
 
   const [tournamentsRes, matchesRes] = await Promise.all([
-    supabase.from("tournaments").select("*").in("id", tournamentIds),
+    supabase
+      .from("tournaments")
+      .select(SLIM_TOURNAMENT_SELECT)
+      .in("id", tournamentIds),
     matchIds.length > 0
-      ? supabase.from("matches").select("*").in("id", matchIds)
+      ? supabase.from("matches").select(SLIM_MATCH_SELECT).in("id", matchIds)
       : Promise.resolve({ data: [] as MatchRow[], error: null }),
   ]);
 
   const tournamentsById = new Map<string, TournamentRow>();
   for (const t of tournamentsRes.data ?? []) {
-    tournamentsById.set(t.id, t);
+    tournamentsById.set(t.id, toSlimTournamentRow(t));
   }
 
   const matchRows = matchesRes.data ?? [];
@@ -145,6 +204,7 @@ export interface ArenaLiveSnapshot {
   pendingMatches: Match[];
   player1Combos: ArenaPlayerComboOption[];
   player2Combos: ArenaPlayerComboOption[];
+  combosSkipped?: boolean;
   schemaMissing: boolean;
 }
 
@@ -201,7 +261,9 @@ async function fetchMatchApprovedCombos(
 
     const { data: comboRows, error: comboError } = await supabase
       .from("registration_combos")
-      .select("*")
+      .select(
+        "id, registration_id, slot_number, system, blade_id, lock_chip_id, over_blade_id, assist_blade_id, ratchet_id, bit_id, is_active, created_at"
+      )
       .in("registration_id", Array.from(bladerByRegId.keys()))
       .eq("is_active", true)
       .order("slot_number", { ascending: true });
@@ -224,7 +286,7 @@ async function fetchMatchApprovedCombos(
     if (partIds.size > 0) {
       const { data: partRows } = await supabase
         .from("parts_catalog")
-        .select("*")
+        .select(SLIM_PART_SELECT)
         .in("id", Array.from(partIds));
 
       for (const part of partRows ?? []) {
@@ -298,7 +360,8 @@ async function fetchMatchApprovedCombos(
 
 export async function fetchArenaLiveSnapshot(
   supabase: SupabaseClient<Database>,
-  arenaId: string
+  arenaId: string,
+  options?: { skipCombosForMatchId?: string | null }
 ): Promise<ArenaLiveSnapshot> {
   if (!isValidUuid(arenaId)) {
     return {
@@ -313,7 +376,7 @@ export async function fetchArenaLiveSnapshot(
 
   const { data: arenaRow, error: arenaError } = await supabase
     .from("arenas")
-    .select("*")
+    .select(SLIM_ARENA_SELECT)
     .eq("id", arenaId)
     .maybeSingle();
 
@@ -354,26 +417,26 @@ export async function fetchArenaLiveSnapshot(
     await Promise.all([
       supabase
         .from("tournaments")
-        .select("*")
+        .select(SLIM_TOURNAMENT_SELECT)
         .eq("id", arenaRow.tournament_id)
         .maybeSingle(),
       arenaRow.current_match_id
         ? supabase
             .from("matches")
-            .select("*")
+            .select(SLIM_MATCH_SELECT)
             .eq("id", arenaRow.current_match_id)
             .maybeSingle()
         : Promise.resolve({ data: null as MatchRow | null, error: null }),
       arenaRow.current_match_id
         ? supabase
             .from("match_games")
-            .select("*")
+            .select(SLIM_MATCH_GAME_SELECT)
             .eq("match_id", arenaRow.current_match_id)
             .order("round_number", { ascending: true })
         : Promise.resolve({ data: [], error: null }),
       supabase
         .from("matches")
-        .select("*")
+        .select(SLIM_MATCH_SELECT)
         .eq("tournament_id", arenaRow.tournament_id)
         .eq("status", "pending")
         .order("stage", { ascending: true })
@@ -387,9 +450,16 @@ export async function fetchArenaLiveSnapshot(
     allMatchesToHydrate.push(...pendingMatchesRes.data);
   }
 
+  const currentMatchId = currentMatchRes.data?.id ?? null;
+  const shouldSkipCombos = Boolean(
+    currentMatchId &&
+      options?.skipCombosForMatchId &&
+      currentMatchId === options.skipCombosForMatchId
+  );
+
   const [bladersById, combosRes] = await Promise.all([
     fetchBladersMap(supabase, allMatchesToHydrate),
-    currentMatchRes.data
+    currentMatchRes.data && !shouldSkipCombos
       ? fetchMatchApprovedCombos(
           supabase,
           arenaRow.tournament_id,
@@ -419,7 +489,7 @@ export async function fetchArenaLiveSnapshot(
 
   const arena: Arena = {
     ...arenaRow,
-    tournament: tournamentRes.data ?? null,
+    tournament: tournamentRes.data ? toSlimTournamentRow(tournamentRes.data) : null,
     current_match: currentMatch,
   };
 
@@ -429,6 +499,7 @@ export async function fetchArenaLiveSnapshot(
     pendingMatches,
     player1Combos: combosRes.player1Combos,
     player2Combos: combosRes.player2Combos,
+    combosSkipped: shouldSkipCombos,
     schemaMissing: false,
   };
 }

@@ -1,13 +1,13 @@
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getBladers } from "@/lib/services/league";
-import { isValidUuid } from "@/lib/services/arena-queries";
+import { SLIM_PART_SELECT, isValidUuid } from "@/lib/services/arena-queries";
 import { formatComboDisplay } from "@/lib/combo-rules";
 import {
   fetchTournamentEngineSnapshot,
   type TournamentEngineSnapshot,
 } from "@/lib/services/tournament-queries";
-import type { Blader, PartRow } from "@/types/domain";
+import type { Blader, PartRow, TournamentStatus } from "@/types/domain";
 
 export interface TournamentEngineState extends TournamentEngineSnapshot {
   allBladers: Blader[];
@@ -66,7 +66,14 @@ export async function getTournamentEngineState(
  * preservando integralmente o sigilo de decklists em torneios `draft`/`open`.
  */
 export async function getTournamentLiveComboLabels(
-  tournamentId: string
+  tournamentId: string,
+  prefetched?: {
+    tournamentStatus?: TournamentStatus;
+    games?: Array<{
+      player1_combo_id: string | null;
+      player2_combo_id: string | null;
+    }>;
+  }
 ): Promise<Record<string, string>> {
   if (!isValidUuid(tournamentId)) return {};
 
@@ -74,34 +81,39 @@ export async function getTournamentLiveComboLabels(
   if (!admin) return {};
 
   try {
-    const { data: tournament } = await admin
-      .from("tournaments")
-      .select("status")
-      .eq("id", tournamentId)
-      .maybeSingle();
+    let status = prefetched?.tournamentStatus;
+    if (!status) {
+      const { data: tournament } = await admin
+        .from("tournaments")
+        .select("status")
+        .eq("id", tournamentId)
+        .maybeSingle();
+      status = tournament?.status;
+    }
 
-    if (
-      !tournament ||
-      (tournament.status !== "ongoing" && tournament.status !== "finished")
-    ) {
+    if (!status || (status !== "ongoing" && status !== "finished")) {
       return {};
     }
 
-    const { data: matchRows } = await admin
-      .from("matches")
-      .select("id")
-      .eq("tournament_id", tournamentId);
+    let gameRows = prefetched?.games;
+    if (!gameRows) {
+      const { data: matchRows } = await admin
+        .from("matches")
+        .select("id")
+        .eq("tournament_id", tournamentId);
 
-    const matchIds = (matchRows ?? []).map((m) => m.id);
-    if (matchIds.length === 0) return {};
+      const matchIds = (matchRows ?? []).map((m) => m.id);
+      if (matchIds.length === 0) return {};
 
-    const { data: gameRows } = await admin
-      .from("match_games")
-      .select("player1_combo_id, player2_combo_id")
-      .in("match_id", matchIds);
+      const { data } = await admin
+        .from("match_games")
+        .select("player1_combo_id, player2_combo_id")
+        .in("match_id", matchIds);
+      gameRows = data ?? [];
+    }
 
     const comboIds = new Set<string>();
-    for (const g of gameRows ?? []) {
+    for (const g of gameRows) {
       if (g.player1_combo_id) comboIds.add(g.player1_combo_id);
       if (g.player2_combo_id) comboIds.add(g.player2_combo_id);
     }
@@ -110,7 +122,9 @@ export async function getTournamentLiveComboLabels(
 
     const { data: comboRows } = await admin
       .from("registration_combos")
-      .select("*")
+      .select(
+        "id, system, blade_id, lock_chip_id, over_blade_id, assist_blade_id, ratchet_id, bit_id"
+      )
       .in("id", Array.from(comboIds));
 
     if (!comboRows || comboRows.length === 0) return {};
@@ -129,7 +143,7 @@ export async function getTournamentLiveComboLabels(
     if (partIds.size > 0) {
       const { data: partRows } = await admin
         .from("parts_catalog")
-        .select("*")
+        .select(SLIM_PART_SELECT)
         .in("id", Array.from(partIds));
       for (const p of partRows ?? []) {
         partsById.set(p.id, p);

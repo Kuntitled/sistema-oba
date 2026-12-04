@@ -36,7 +36,8 @@ import {
   computeSwissStandings,
 } from "@/lib/engine/tournament-engine";
 import { createClient } from "@/lib/supabase/client";
-import { fetchTournamentEngineSnapshot } from "@/lib/services/tournament-queries";
+import { createDebouncedRefetch } from "@/lib/realtime-debounce";
+import type { PublicTournamentLivePayload } from "@/lib/services/public-live";
 import {
   ARENA_STATUS_LABELS,
   FINISH_TYPE_LABELS,
@@ -139,85 +140,35 @@ export function BroadcastBoardClient({
     setIsRefreshing(true);
 
     try {
-      const snap = await fetchTournamentEngineSnapshot(
-        supabase,
-        initialTournament.id
+      const res = await fetch(
+        `/api/public/tournaments/${encodeURIComponent(initialTournament.slug)}/live`
       );
-      if (!snap.schemaMissing && snap.tournament) {
-        setTournament(snap.tournament);
-        setParticipants(snap.participants);
-        setMatches(snap.matches);
-        setGames(snap.games);
-        setArenas(snap.arenas);
+      if (!res.ok) return;
+      const payload = (await res.json()) as PublicTournamentLivePayload;
+      if (!payload.tournament) return;
 
-        if (
-          snap.tournament.status === "ongoing" ||
-          snap.tournament.status === "finished"
-        ) {
-          try {
-            const labelsRes = await fetch(
-              `/api/torneios/${initialTournament.id}/live-combo-labels`,
-              { cache: "no-store" }
-            );
-            if (labelsRes.ok) {
-              const payload = (await labelsRes.json()) as {
-                comboLabels?: Record<string, string>;
-              };
-              if (payload.comboLabels) {
-                setComboLabels(payload.comboLabels);
-              }
-            }
-          } catch {
-            // Melhor esforço — mantém labels atuais
-          }
-        }
-
-        if (snap.tournament.status === "finished") {
-          const { data: resultRows } = await supabase
-            .from("tournament_results")
-            .select("*")
-            .eq("tournament_id", initialTournament.id)
-            .order("final_position", { ascending: true });
-
-          if (resultRows && resultRows.length > 0) {
-            const bladersById = new Map(
-              snap.participants
-                .filter((p) => p.blader)
-                .map((p) => [p.blader_id, p.blader!])
-            );
-            const missingIds = resultRows
-              .map((r) => r.blader_id)
-              .filter((id) => !bladersById.has(id));
-
-            if (missingIds.length > 0) {
-              const { data: extraBladers } = await supabase
-                .from("bladers")
-                .select("*")
-                .in("id", missingIds);
-              for (const b of extraBladers ?? []) {
-                bladersById.set(b.id, b);
-              }
-            }
-
-            setLiveResults(
-              resultRows.map((r) => ({
-                ...r,
-                swiss_wins: r.swiss_wins ?? 0,
-                swiss_points: r.swiss_points ?? 0,
-                is_swiss_leader: r.is_swiss_leader ?? false,
-                swiss_leader_bonus: r.swiss_leader_bonus ?? 0,
-                podium_points: r.podium_points ?? 0,
-                blader: bladersById.get(r.blader_id),
-              }))
-            );
-          }
-        }
+      setTournament((prev) => ({
+        ...prev,
+        ...payload.tournament,
+        ruleset: prev.ruleset ?? payload.tournament.ruleset ?? null,
+      }));
+      setParticipants(payload.participants ?? []);
+      setMatches(payload.matches ?? []);
+      setGames(payload.games ?? []);
+      setArenas(payload.arenas ?? []);
+      if (payload.comboLabels) {
+        setComboLabels(payload.comboLabels);
       }
+      if (Array.isArray(payload.results) && payload.results.length > 0) {
+        setLiveResults(payload.results);
+      }
+    } catch {
+      // Silencioso em falhas transitórias
     } finally {
       refreshingRef.current = false;
       setIsRefreshing(false);
     }
-  }, [supabase, initialTournament.id]);
+  }, [initialTournament.slug]);
 
   // Relógio local em formato HH:mm sem chamar setState sincronicamente no corpo do effect
   React.useEffect(() => {
@@ -247,8 +198,13 @@ export function BroadcastBoardClient({
     return () => document.removeEventListener("fullscreenchange", handleFsChange);
   }, []);
 
-  // Subscrição Realtime (apenas tabelas presentes em supabase_realtime: arenas, matches, tournament_participants, match_games)
+  // Subscrição Realtime com debounce+jitter usando endpoint cacheado na CDN
   React.useEffect(() => {
+    const debounced = createDebouncedRefetch(refresh, {
+      debounceMs: 650,
+      jitterMs: 300,
+    });
+
     const channel = supabase
       .channel(`broadcast-telao-${initialTournament.id}`)
       .on(
@@ -260,7 +216,7 @@ export function BroadcastBoardClient({
           filter: `tournament_id=eq.${initialTournament.id}`,
         },
         () => {
-          void refresh();
+          debounced.schedule();
         }
       )
       .on(
@@ -272,7 +228,7 @@ export function BroadcastBoardClient({
           filter: `tournament_id=eq.${initialTournament.id}`,
         },
         () => {
-          void refresh();
+          debounced.schedule();
         }
       )
       .on(
@@ -284,7 +240,7 @@ export function BroadcastBoardClient({
           filter: `tournament_id=eq.${initialTournament.id}`,
         },
         () => {
-          void refresh();
+          debounced.schedule();
         }
       )
       .on(
@@ -299,7 +255,7 @@ export function BroadcastBoardClient({
             (newMatchId && matchIdsRef.current.has(newMatchId)) ||
             (oldMatchId && matchIdsRef.current.has(oldMatchId))
           ) {
-            void refresh();
+            debounced.schedule();
           }
         }
       )
@@ -315,7 +271,7 @@ export function BroadcastBoardClient({
 
     const handleVisibilityOrOnline = () => {
       if (document.visibilityState === "visible") {
-        void refresh();
+        debounced.runNow();
       }
     };
 
@@ -323,21 +279,26 @@ export function BroadcastBoardClient({
     document.addEventListener("visibilitychange", handleVisibilityOrOnline);
 
     return () => {
+      debounced.cancel();
       window.removeEventListener("online", handleVisibilityOrOnline);
       document.removeEventListener("visibilitychange", handleVisibilityOrOnline);
       void supabase.removeChannel(channel);
     };
   }, [supabase, initialTournament.id, refresh]);
 
-  // Fallback de polling resiliente (4s se WebSocket não estiver live; 6s como rede de segurança durante o torneio)
+  // Fallback de polling apenas se o canal Realtime cair ou não conectar durante torneio ao vivo
   React.useEffect(() => {
-    if (realtimeStatus === "live" && tournament.status !== "ongoing") {
+    if (realtimeStatus === "live" || tournament.status !== "ongoing") {
       return;
     }
-    const intervalMs = realtimeStatus !== "live" ? 4000 : 6000;
     const poll = window.setInterval(() => {
-      void refresh();
-    }, intervalMs);
+      if (
+        typeof document === "undefined" ||
+        document.visibilityState === "visible"
+      ) {
+        void refresh();
+      }
+    }, 10_000);
     return () => window.clearInterval(poll);
   }, [realtimeStatus, tournament.status, refresh]);
 

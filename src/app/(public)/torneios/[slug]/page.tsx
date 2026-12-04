@@ -16,6 +16,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { createClient } from "@/lib/supabase/server";
+import { getPublicSessionUser } from "@/lib/supabase/session-cookie";
 import { getTournamentBySlug } from "@/lib/services/league";
 import { getPublicTournamentLiveData } from "@/lib/services/tournament-live";
 import { getTournamentMetaBreakdown } from "@/lib/services/stats";
@@ -58,15 +59,13 @@ export default async function TorneioDetalhePage({
   const isPublicMetaVisible =
     tournament.status === "ongoing" || tournament.status === "finished";
 
-  const [liveData, userRes, metaBreakdown] = await Promise.all([
+  const [liveData, user, metaBreakdown] = await Promise.all([
     getPublicTournamentLiveData(tournament.id),
-    supabase.auth.getUser(),
+    getPublicSessionUser(),
     isPublicMetaVisible
       ? getTournamentMetaBreakdown(tournament.id)
       : Promise.resolve(null),
   ]);
-
-  const user = userRes.data.user ?? null;
   let blader: BladerRow | null = null;
   let hasPendingClaim = false;
 

@@ -44,6 +44,7 @@ import {
 } from "@/app/admin/arena/actions";
 import { createClient } from "@/lib/supabase/client";
 import { fetchArenaLiveSnapshot } from "@/lib/services/arena-queries";
+import { createDebouncedRefetch } from "@/lib/realtime-debounce";
 import { BX_FINISH_OPTIONS, MATCH_POINT_OFFSET } from "@/lib/constants";
 import {
   ARENA_STATUS_LABELS,
@@ -142,44 +143,73 @@ export function RefereeScoreboard({
 
   const submittingRef = React.useRef(false);
   const activeMatchIdRef = React.useRef<string | null>(initialMatch?.id ?? null);
+  const lastLocalMutationAtRef = React.useRef<number>(0);
 
-  const refreshArenaData = React.useCallback(async () => {
-    const snapshot = await fetchArenaLiveSnapshot(supabase, initialArena.id);
-    if (!snapshot.schemaMissing && snapshot.arena) {
-      const nextMatchId = snapshot.arena.current_match?.id ?? null;
-      const matchChanged = activeMatchIdRef.current !== nextMatchId;
-      activeMatchIdRef.current = nextMatchId;
+  const refreshArenaData = React.useCallback(
+    async (options?: { forceCombos?: boolean }) => {
+      const snapshot = await fetchArenaLiveSnapshot(supabase, initialArena.id, {
+        skipCombosForMatchId: options?.forceCombos
+          ? null
+          : activeMatchIdRef.current,
+      });
+      if (!snapshot.schemaMissing && snapshot.arena) {
+        const nextMatchId = snapshot.arena.current_match?.id ?? null;
+        const matchChanged = activeMatchIdRef.current !== nextMatchId;
+        activeMatchIdRef.current = nextMatchId;
 
-      setArena(snapshot.arena);
-      setMatch(snapshot.arena.current_match ?? null);
-      setGames(snapshot.games);
-      setPlayer1Combos(snapshot.player1Combos);
-      setPlayer2Combos(snapshot.player2Combos);
-      setPendingMatches(snapshot.pendingMatches);
+        setArena(snapshot.arena);
+        setMatch(snapshot.arena.current_match ?? null);
+        setGames(snapshot.games);
+        setPendingMatches(snapshot.pendingMatches);
 
-      if (matchChanged) {
-        setSelectedP1ComboId(null);
-        setSelectedP2ComboId(null);
-      } else {
-        const p1AllowedIds = new Set(
-          snapshot.player1Combos
-            .filter((c) => c.slotNumber <= 3)
-            .map((c) => c.id)
-        );
-        const p2AllowedIds = new Set(
-          snapshot.player2Combos
-            .filter((c) => c.slotNumber <= 3)
-            .map((c) => c.id)
-        );
-        setSelectedP1ComboId((prev) =>
-          prev && p1AllowedIds.has(prev) ? prev : null
-        );
-        setSelectedP2ComboId((prev) =>
-          prev && p2AllowedIds.has(prev) ? prev : null
-        );
+        if (!snapshot.combosSkipped || matchChanged) {
+          setPlayer1Combos(snapshot.player1Combos);
+          setPlayer2Combos(snapshot.player2Combos);
+
+          if (matchChanged) {
+            setSelectedP1ComboId(null);
+            setSelectedP2ComboId(null);
+          } else {
+            const p1AllowedIds = new Set(
+              snapshot.player1Combos
+                .filter((c) => c.slotNumber <= 3)
+                .map((c) => c.id)
+            );
+            const p2AllowedIds = new Set(
+              snapshot.player2Combos
+                .filter((c) => c.slotNumber <= 3)
+                .map((c) => c.id)
+            );
+            setSelectedP1ComboId((prev) =>
+              prev && p1AllowedIds.has(prev) ? prev : null
+            );
+            setSelectedP2ComboId((prev) =>
+              prev && p2AllowedIds.has(prev) ? prev : null
+            );
+          }
+        }
       }
-    }
-  }, [supabase, initialArena.id]);
+    },
+    [supabase, initialArena.id]
+  );
+
+  const debouncedRefreshRef = React.useRef<ReturnType<
+    typeof createDebouncedRefetch
+  > | null>(null);
+
+  React.useEffect(() => {
+    const handle = createDebouncedRefetch(() => refreshArenaData(), {
+      debounceMs: 650,
+      jitterMs: 300,
+    });
+    debouncedRefreshRef.current = handle;
+    return () => {
+      handle.cancel();
+      if (debouncedRefreshRef.current === handle) {
+        debouncedRefreshRef.current = null;
+      }
+    };
+  }, [refreshArenaData]);
 
   // Canal 1: mudanças na arena e nas partidas do torneio
   React.useEffect(() => {
@@ -194,7 +224,7 @@ export function RefereeScoreboard({
           filter: `id=eq.${arena.id}`,
         },
         () => {
-          void refreshArenaData();
+          debouncedRefreshRef.current?.schedule();
         }
       )
       .on(
@@ -206,7 +236,7 @@ export function RefereeScoreboard({
           filter: `tournament_id=eq.${arena.tournament_id}`,
         },
         () => {
-          void refreshArenaData();
+          debouncedRefreshRef.current?.schedule();
         }
       )
       .subscribe((status) => {
@@ -222,7 +252,7 @@ export function RefereeScoreboard({
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [supabase, arena.id, arena.tournament_id, refreshArenaData]);
+  }, [supabase, arena.id, arena.tournament_id]);
 
   // Canal 2: lances (match_games) da partida atual
   const activeMatchId = match?.id ?? null;
@@ -240,7 +270,11 @@ export function RefereeScoreboard({
           filter: `match_id=eq.${activeMatchId}`,
         },
         () => {
-          void refreshArenaData();
+          // Evita eco duplicado logo após mutação otimista/direta do próprio juiz
+          if (Date.now() - lastLocalMutationAtRef.current < 1200) {
+            return;
+          }
+          debouncedRefreshRef.current?.schedule();
         }
       )
       .subscribe();
@@ -248,29 +282,30 @@ export function RefereeScoreboard({
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [supabase, activeMatchId, refreshArenaData]);
+  }, [supabase, activeMatchId]);
 
-  const applyMatchSync = (
-    updatedRow: MatchRow,
-    updatedGamesRows: MatchGameRow[]
-  ) => {
-    setMatch((prev) => {
-      const p1 = prev?.player1 ?? null;
-      const p2 = prev?.player2 ?? null;
-      const hydratedGames: MatchGame[] = updatedGamesRows.map((g) => ({
-        ...g,
-        scoring_player: resolvePlayerById(g.scoring_player_id, p1, p2),
-      }));
-      setGames(hydratedGames);
-      return {
-        ...updatedRow,
-        player1: p1,
-        player2: p2,
-        winner: resolvePlayerById(updatedRow.winner_id, p1, p2),
-        games: hydratedGames,
-      };
-    });
-  };
+  const applyMatchSync = React.useCallback(
+    (updatedRow: MatchRow, updatedGamesRows: MatchGameRow[]) => {
+      lastLocalMutationAtRef.current = Date.now();
+      setMatch((prev) => {
+        const p1 = prev?.player1 ?? null;
+        const p2 = prev?.player2 ?? null;
+        const hydratedGames: MatchGame[] = updatedGamesRows.map((g) => ({
+          ...g,
+          scoring_player: resolvePlayerById(g.scoring_player_id, p1, p2),
+        }));
+        setGames(hydratedGames);
+        return {
+          ...updatedRow,
+          player1: p1,
+          player2: p2,
+          winner: resolvePlayerById(updatedRow.winner_id, p1, p2),
+          games: hydratedGames,
+        };
+      });
+    },
+    []
+  );
 
   const triggerHaptic = () => {
     if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
@@ -1131,7 +1166,7 @@ export function RefereeScoreboard({
         bannedParts={bannedParts}
         userRole={userRole}
         onSaved={() => {
-          void refreshArenaData();
+          void refreshArenaData({ forceCombos: true });
         }}
       />
 

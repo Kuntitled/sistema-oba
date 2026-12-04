@@ -36,7 +36,7 @@ import {
   extractMultisetPartIdsFromSelections,
   validateReassemblyAgainstOriginalPool,
 } from "@/lib/deck-reassembly";
-import { createClient } from "@/lib/supabase/client";
+import type { PublicTournamentLivePayload } from "@/lib/services/public-live";
 import { reassembleTournamentCombosAction } from "@/app/torneios/registration-actions";
 import {
   PART_TYPE_LABELS,
@@ -76,7 +76,7 @@ export function ComboReassemblyClient({
 }: ComboReassemblyClientProps) {
   const router = useRouter();
   const toast = useToast();
-  const supabase = React.useMemo(() => createClient(), []);
+  const [liveStatus, setLiveStatus] = React.useState(tournament.status);
 
   const partsById = React.useMemo(() => {
     const map = new Map<string, PartRow>();
@@ -120,51 +120,72 @@ export function ComboReassemblyClient({
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [successMsg, setSuccessMsg] = React.useState<string | null>(null);
 
-  // Realtime exclusivamente nas partidas deste torneio para liberar/travar automaticamente
+  // Polling leve via endpoint cacheado na CDN para liberar/travar automaticamente sem canal Realtime duplicado
+  const pollingMatchesRef = React.useRef(false);
   React.useEffect(() => {
-    if (tournament.status !== "ongoing") return;
+    if (liveStatus !== "ongoing") return;
 
     const refreshBladerMatches = async () => {
-      const { data } = await supabase
-        .from("matches")
-        .select("id, player1_id, player2_id, status, is_bye, round, stage")
-        .eq("tournament_id", tournament.id)
-        .or(`player1_id.eq.${blader.id},player2_id.eq.${blader.id}`);
+      if (
+        pollingMatchesRef.current ||
+        (typeof document !== "undefined" &&
+          document.visibilityState === "hidden")
+      ) {
+        return;
+      }
 
-      if (data) {
-        setMatchesState(data);
+      pollingMatchesRef.current = true;
+      try {
+        const res = await fetch(
+          `/api/public/tournaments/${encodeURIComponent(tournament.slug)}/live`
+        );
+        if (!res.ok) return;
+        const payload = (await res.json()) as PublicTournamentLivePayload;
+        if (payload.tournament) {
+          setLiveStatus(payload.tournament.status);
+        }
+        if (Array.isArray(payload.matches)) {
+          setMatchesState(
+            payload.matches.filter(
+              (m) => m.player1_id === blader.id || m.player2_id === blader.id
+            )
+          );
+        }
+      } catch {
+        // Silencioso em oscilações de rede
+      } finally {
+        pollingMatchesRef.current = false;
       }
     };
 
-    const channel = supabase
-      .channel(`blader-reassembly-${tournament.id}-${blader.id}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "matches",
-          filter: `tournament_id=eq.${tournament.id}`,
-        },
-        () => {
-          void refreshBladerMatches();
-        }
-      )
-      .subscribe();
+    const interval = window.setInterval(() => {
+      void refreshBladerMatches();
+    }, 9_000);
+
+    const handleResume = () => {
+      if (document.visibilityState === "visible") {
+        void refreshBladerMatches();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleResume);
+    window.addEventListener("online", handleResume);
 
     return () => {
-      void supabase.removeChannel(channel);
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleResume);
+      window.removeEventListener("online", handleResume);
     };
-  }, [supabase, tournament.id, tournament.status, blader.id]);
+  }, [tournament.slug, liveStatus, blader.id]);
 
   const reassemblyState = React.useMemo(
     () =>
       computeBladerReassemblyState({
-        tournamentStatus: tournament.status,
+        tournamentStatus: liveStatus,
         bladerId: blader.id,
         matches: matchesState,
       }),
-    [tournament.status, blader.id, matchesState]
+    [liveStatus, blader.id, matchesState]
   );
 
   const isWindowOpen = reassemblyState.status === "open";

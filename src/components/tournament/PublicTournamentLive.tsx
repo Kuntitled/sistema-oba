@@ -23,8 +23,7 @@ import { BladerAvatar } from "@/components/shared/BladerAvatar";
 import { BladerCardModal } from "@/components/blader/BladerCardModal";
 import { OBA_SWISS_LEADER_BONUS } from "@/lib/constants";
 import { computeSwissStandings } from "@/lib/engine/tournament-engine";
-import { createClient } from "@/lib/supabase/client";
-import { fetchTournamentEngineSnapshot } from "@/lib/services/tournament-queries";
+import type { PublicTournamentLivePayload } from "@/lib/services/public-live";
 import type { TournamentMetaBreakdown } from "@/lib/services/stats";
 import {
   FINISH_TYPE_LABELS,
@@ -60,17 +59,17 @@ function inferBracketColumnTitle(roundNum: number, roundMatches: Match[]): strin
   return `Etapa ${roundNum}`;
 }
 
+const SPECTATOR_POLL_INTERVAL_MS = 9_000;
+
 export function PublicTournamentLive({
   initialTournament,
   initialParticipants,
   initialMatches,
   initialGames,
   initialArenas,
-  results,
+  results: initialResults,
   metaBreakdown = null,
 }: PublicTournamentLiveProps) {
-  const supabase = React.useMemo(() => createClient(), []);
-
   const [tournament, setTournament] =
     React.useState<Tournament>(initialTournament);
   const [participants, setParticipants] =
@@ -78,103 +77,76 @@ export function PublicTournamentLive({
   const [matches, setMatches] = React.useState<Match[]>(initialMatches);
   const [games, setGames] = React.useState<MatchGame[]>(initialGames);
   const [arenas, setArenas] = React.useState<Arena[]>(initialArenas);
-  const [realtimeStatus, setRealtimeStatus] = React.useState<
-    "connecting" | "live" | "error"
-  >("connecting");
+  const [results, setResults] =
+    React.useState<TournamentResult[]>(initialResults);
+  const [isSyncing, setIsSyncing] = React.useState(false);
   const [selectedBladerId, setSelectedBladerId] = React.useState<string | null>(
     null
   );
 
-  const matchIdsRef = React.useRef<Set<string>>(
-    new Set(initialMatches.map((m) => m.id))
-  );
-  React.useEffect(() => {
-    matchIdsRef.current = new Set(matches.map((m) => m.id));
-  }, [matches]);
+  const fetchingRef = React.useRef(false);
 
   React.useEffect(() => {
-    const refresh = async () => {
-      const snap = await fetchTournamentEngineSnapshot(
-        supabase,
-        initialTournament.id
-      );
-      if (!snap.schemaMissing && snap.tournament) {
-        setTournament(snap.tournament);
-        setParticipants(snap.participants);
-        setMatches(snap.matches);
-        setGames(snap.games);
-        setArenas(snap.arenas);
+    if (tournament.status !== "ongoing") return;
+
+    const fetchLatest = async () => {
+      if (
+        fetchingRef.current ||
+        (typeof document !== "undefined" &&
+          document.visibilityState === "hidden")
+      ) {
+        return;
+      }
+
+      fetchingRef.current = true;
+      setIsSyncing(true);
+      try {
+        const res = await fetch(
+          `/api/public/tournaments/${encodeURIComponent(tournament.slug)}/live`
+        );
+        if (!res.ok) return;
+        const payload = (await res.json()) as PublicTournamentLivePayload;
+        if (payload.tournament) {
+          setTournament((prev) => ({
+            ...prev,
+            ...payload.tournament,
+            ruleset: prev.ruleset ?? payload.tournament.ruleset ?? null,
+          }));
+          setParticipants(payload.participants ?? []);
+          setMatches(payload.matches ?? []);
+          setGames(payload.games ?? []);
+          setArenas(payload.arenas ?? []);
+          if (Array.isArray(payload.results) && payload.results.length > 0) {
+            setResults(payload.results);
+          }
+        }
+      } catch {
+        // Silencioso para tolerar oscilações de rede em celular
+      } finally {
+        fetchingRef.current = false;
+        setIsSyncing(false);
       }
     };
 
-    const channel = supabase
-      .channel(`public-tournament-live-${initialTournament.id}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "arenas",
-          filter: `tournament_id=eq.${initialTournament.id}`,
-        },
-        () => {
-          void refresh();
-        }
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "matches",
-          filter: `tournament_id=eq.${initialTournament.id}`,
-        },
-        () => {
-          void refresh();
-        }
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "tournament_participants",
-          filter: `tournament_id=eq.${initialTournament.id}`,
-        },
-        () => {
-          void refresh();
-        }
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "match_games" },
-        (payload) => {
-          const newMatchId =
-            (payload.new as { match_id?: string } | null)?.match_id ?? null;
-          const oldMatchId =
-            (payload.old as { match_id?: string } | null)?.match_id ?? null;
-          if (
-            (newMatchId && matchIdsRef.current.has(newMatchId)) ||
-            (oldMatchId && matchIdsRef.current.has(oldMatchId))
-          ) {
-            void refresh();
-          }
-        }
-      )
-      .subscribe((status) => {
-        if (status === "SUBSCRIBED") {
-          setRealtimeStatus("live");
-        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-          setRealtimeStatus("error");
-        } else {
-          setRealtimeStatus("connecting");
-        }
-      });
+    const interval = window.setInterval(() => {
+      void fetchLatest();
+    }, SPECTATOR_POLL_INTERVAL_MS);
+
+    const handleResume = () => {
+      if (document.visibilityState === "visible") {
+        void fetchLatest();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleResume);
+    window.addEventListener("online", handleResume);
 
     return () => {
-      void supabase.removeChannel(channel);
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleResume);
+      window.removeEventListener("online", handleResume);
     };
-  }, [supabase, initialTournament.id]);
+  }, [tournament.slug, tournament.status]);
 
 
   const supportsLeaderBonus = tournament.format !== "swiss_only";
@@ -320,15 +292,13 @@ export function PublicTournamentLive({
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-border/60 bg-card/60 text-[11px] font-semibold">
                 <span
                   className={`h-2 w-2 rounded-full ${
-                    realtimeStatus === "live"
-                      ? "bg-emerald-500 animate-pulse"
-                      : realtimeStatus === "error"
-                        ? "bg-destructive"
-                        : "bg-amber-500"
+                    isSyncing
+                      ? "bg-amber-500 animate-ping"
+                      : "bg-emerald-500 animate-pulse"
                   }`}
                 />
                 <span className="text-muted-foreground">
-                  {realtimeStatus === "live" ? "Tempo Real" : "Conectando..."}
+                  {isSyncing ? "Atualizando..." : "Ao vivo (9s)"}
                 </span>
               </div>
             )}

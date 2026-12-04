@@ -7,8 +7,7 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { LiveArenaCard } from "@/components/tournament/LiveArenaCard";
-import { createClient } from "@/lib/supabase/client";
-import { fetchArenasOverview } from "@/lib/services/arena-queries";
+import type { PublicHomeLivePayload } from "@/lib/services/public-live";
 import type { Arena, Tournament } from "@/types/domain";
 
 interface HomeLiveTournamentBannerProps {
@@ -16,55 +15,66 @@ interface HomeLiveTournamentBannerProps {
   initialArenas: Arena[];
 }
 
+const HOME_LIVE_POLL_INTERVAL_MS = 15_000;
+
 export function HomeLiveTournamentBanner({
-  tournament,
+  tournament: initialTournament,
   initialArenas,
 }: HomeLiveTournamentBannerProps) {
-  const supabase = React.useMemo(() => createClient(), []);
+  const [tournament, setTournament] =
+    React.useState<Tournament>(initialTournament);
   const [arenas, setArenas] = React.useState<Arena[]>(initialArenas);
+  const fetchingRef = React.useRef(false);
 
   React.useEffect(() => {
     if (tournament.status !== "ongoing") return;
 
     const refresh = async () => {
-      const res = await fetchArenasOverview(supabase, tournament.id);
-      if (!res.schemaMissing) {
-        setArenas(res.arenas);
+      if (
+        fetchingRef.current ||
+        (typeof document !== "undefined" &&
+          document.visibilityState === "hidden")
+      ) {
+        return;
+      }
+
+      fetchingRef.current = true;
+      try {
+        const res = await fetch("/api/public/home-live");
+        if (!res.ok) return;
+        const payload = (await res.json()) as PublicHomeLivePayload;
+        if (payload.tournament && payload.tournament.id === tournament.id) {
+          setTournament(payload.tournament);
+          setArenas(payload.arenas ?? []);
+        } else if (!payload.tournament) {
+          setArenas([]);
+        }
+      } catch {
+        // Silencioso em falhas transitórias de rede
+      } finally {
+        fetchingRef.current = false;
       }
     };
 
-    const channel = supabase
-      .channel(`home-live-tournament-${tournament.id}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "arenas",
-          filter: `tournament_id=eq.${tournament.id}`,
-        },
-        () => {
-          void refresh();
-        }
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "matches",
-          filter: `tournament_id=eq.${tournament.id}`,
-        },
-        () => {
-          void refresh();
-        }
-      )
-      .subscribe();
+    const interval = window.setInterval(() => {
+      void refresh();
+    }, HOME_LIVE_POLL_INTERVAL_MS);
+
+    const handleResume = () => {
+      if (document.visibilityState === "visible") {
+        void refresh();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleResume);
+    window.addEventListener("online", handleResume);
 
     return () => {
-      void supabase.removeChannel(channel);
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleResume);
+      window.removeEventListener("online", handleResume);
     };
-  }, [supabase, tournament.id, tournament.status]);
+  }, [tournament.id, tournament.status]);
 
   if (tournament.status !== "ongoing") {
     return (
