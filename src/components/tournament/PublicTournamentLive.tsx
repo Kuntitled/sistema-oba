@@ -553,6 +553,11 @@ export function PublicTournamentLive({
                                   {m.arena.name}
                                 </Badge>
                               )}
+                              {m.is_wo && (
+                                <Badge className="text-[10px] bg-amber-500/20 text-amber-500 border-amber-500/40 font-bold">
+                                  W.O.
+                                </Badge>
+                              )}
                               <Badge
                                 className={`text-[10px] ${
                                   isLive

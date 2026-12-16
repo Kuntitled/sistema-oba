@@ -24,7 +24,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/toast-provider";
-import { BX_FINISH_OPTIONS } from "@/lib/constants";
+import { BX_SCORING_OPTIONS } from "@/lib/constants";
 import {
   editMatchResultAction,
   type EditableMatchGameInput,
@@ -63,6 +63,7 @@ const FINISH_SHORT_BADGE_CLASSES: Record<EditableFinishType, string> = {
   over: "border-emerald-500/40 text-emerald-400 bg-emerald-500/10",
   burst: "border-fire-orange/45 text-fire-orange bg-fire-orange/10",
   xtreme: "border-fire-yellow/50 text-fire-yellow bg-fire-yellow/10",
+  warning: "border-amber-500/45 text-amber-500 bg-amber-500/10",
 };
 
 function createDraftKey(): string {
@@ -91,6 +92,9 @@ function MatchEditorDialogBody({
   );
 
   const [mode, setMode] = React.useState<EditMode>(() => {
+    if (match.is_wo) {
+      return "wo";
+    }
     if (match.status === "finished" && sortedInitialGames.length === 0) {
       return "direct";
     }
@@ -433,7 +437,7 @@ function MatchEditorDialogBody({
                     + Ponto para {player.nick}
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
-                    {BX_FINISH_OPTIONS.map((opt) => (
+                    {BX_SCORING_OPTIONS.map((opt) => (
                       <Button
                         key={opt.type}
                         type="button"
@@ -519,7 +523,7 @@ function MatchEditorDialogBody({
                           }
                           className="h-7 rounded border border-input bg-background px-2 text-[11px] font-semibold"
                         >
-                          {BX_FINISH_OPTIONS.map((opt) => (
+                          {BX_SCORING_OPTIONS.map((opt) => (
                             <option key={opt.type} value={opt.type}>
                               {opt.fullLabel} (+{opt.points})
                             </option>

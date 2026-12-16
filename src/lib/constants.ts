@@ -77,6 +77,7 @@ export const MATCH_POINTS = {
   OVER_FINISH: 2,
   BURST_FINISH: 2,
   XTREME_FINISH: 3,
+  WARNING: 1,
   DRAW: 0,
 } as const;
 
@@ -112,6 +113,19 @@ export const BX_FINISH_OPTIONS = [
     fullLabel: "Xtreme Finish",
     shortDesc: "Xtreme Pocket",
   },
+] as const;
+
+export const BX_WARNING_OPTION = {
+  type: "warning",
+  points: MATCH_POINTS.WARNING,
+  label: "Warning",
+  fullLabel: "Warning (Penalidade)",
+  shortDesc: "Falta dupla do rival • próx. combo",
+} as const;
+
+export const BX_SCORING_OPTIONS = [
+  ...BX_FINISH_OPTIONS,
+  BX_WARNING_OPTION,
 ] as const;
 
 // ─── Sistema Suíço ──────────────────────────────────────────────────────────────

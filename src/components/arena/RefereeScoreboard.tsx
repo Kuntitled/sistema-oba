@@ -16,6 +16,9 @@ import {
   Play,
   Swords,
   AlertCircle,
+  AlertTriangle,
+  ChevronRight,
+  Flag,
   Loader2,
   Radio,
   Unlock,
@@ -37,15 +40,24 @@ import { useToast } from "@/components/ui/toast-provider";
 import {
   assignExistingMatchToArenaAction,
   recordMatchGameAction,
+  recordMatchWoAction,
   releaseArenaAction,
   resetMatchScoreAction,
   undoLastGameAction,
   updateArenaStatusAction,
 } from "@/app/admin/arena/actions";
+import { generateNextSwissRoundAction } from "@/app/admin/torneios/engine-actions";
 import { createClient } from "@/lib/supabase/client";
-import { fetchArenaLiveSnapshot } from "@/lib/services/arena-queries";
+import {
+  fetchArenaLiveSnapshot,
+  type ArenaSwissRoundState,
+} from "@/lib/services/arena-queries";
 import { createDebouncedRefetch } from "@/lib/realtime-debounce";
-import { BX_FINISH_OPTIONS, MATCH_POINT_OFFSET } from "@/lib/constants";
+import {
+  BX_FINISH_OPTIONS,
+  BX_WARNING_OPTION,
+  MATCH_POINT_OFFSET,
+} from "@/lib/constants";
 import {
   ARENA_STATUS_LABELS,
   FINISH_TYPE_LABELS,
@@ -69,6 +81,7 @@ interface RefereeScoreboardProps {
   initialGames: MatchGame[];
   initialPlayer1Combos?: ArenaPlayerComboOption[];
   initialPlayer2Combos?: ArenaPlayerComboOption[];
+  initialSwissRoundState?: ArenaSwissRoundState | null;
   pendingMatches: Match[];
   bladers: Blader[];
   parts?: PartRow[];
@@ -82,7 +95,18 @@ const FINISH_ICONS: Record<Exclude<FinishType, "draw">, React.ElementType> = {
   over: ArrowUpRight,
   burst: Zap,
   xtreme: Flame,
+  warning: AlertTriangle,
 };
+
+function getNextComboSlotId(
+  combos: ArenaPlayerComboOption[],
+  currentId: string | null
+): string | null {
+  if (!currentId || combos.length === 0) return currentId;
+  const currentIndex = combos.findIndex((c) => c.id === currentId);
+  if (currentIndex < 0) return combos[0].id;
+  return combos[(currentIndex + 1) % combos.length].id;
+}
 
 function resolvePlayerById(
   playerId: string | null | undefined,
@@ -101,6 +125,7 @@ export function RefereeScoreboard({
   initialGames,
   initialPlayer1Combos = [],
   initialPlayer2Combos = [],
+  initialSwissRoundState = null,
   pendingMatches: initialPendingMatches,
   bladers,
   parts = [],
@@ -131,6 +156,8 @@ export function RefereeScoreboard({
   const [pendingMatches, setPendingMatches] = React.useState<Match[]>(
     initialPendingMatches
   );
+  const [swissRoundState, setSwissRoundState] =
+    React.useState<ArenaSwissRoundState | null>(initialSwissRoundState);
 
   const [swappedSides, setSwappedSides] = React.useState(false);
   const [realtimeStatus, setRealtimeStatus] = React.useState<
@@ -140,6 +167,8 @@ export function RefereeScoreboard({
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [quickStartOpen, setQuickStartOpen] = React.useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = React.useState(false);
+  const [woDialogMatch, setWoDialogMatch] = React.useState<Match | null>(null);
+  const [woWinnerId, setWoWinnerId] = React.useState<string>("");
 
   const submittingRef = React.useRef(false);
   const activeMatchIdRef = React.useRef<string | null>(initialMatch?.id ?? null);
@@ -161,6 +190,7 @@ export function RefereeScoreboard({
         setMatch(snapshot.arena.current_match ?? null);
         setGames(snapshot.games);
         setPendingMatches(snapshot.pendingMatches);
+        setSwissRoundState(snapshot.swissRoundState);
 
         if (!snapshot.combosSkipped || matchChanged) {
           setPlayer1Combos(snapshot.player1Combos);
@@ -341,6 +371,15 @@ export function RefereeScoreboard({
 
     if (res.match && res.games) {
       applyMatchSync(res.match, res.games);
+      if (finishType === "warning" && res.match.status === "in_progress") {
+        const p1Allowed = player1Combos.filter((c) => c.slotNumber <= 3);
+        const p2Allowed = player2Combos.filter((c) => c.slotNumber <= 3);
+        setSelectedP1ComboId((prev) => getNextComboSlotId(p1Allowed, prev));
+        setSelectedP2ComboId((prev) => getNextComboSlotId(p2Allowed, prev));
+      }
+      if (res.match.status === "finished") {
+        void refreshArenaData();
+      }
     }
   };
 
@@ -366,6 +405,7 @@ export function RefereeScoreboard({
     toast.info("Último lance desfeito.");
     if (res.match && res.games) {
       applyMatchSync(res.match, res.games);
+      void refreshArenaData();
     }
   };
 
@@ -391,6 +431,7 @@ export function RefereeScoreboard({
     toast.info("Placar reiniciado para 0 × 0.");
     if (res.match && res.games) {
       applyMatchSync(res.match, res.games);
+      void refreshArenaData();
     }
   };
 
@@ -457,6 +498,77 @@ export function RefereeScoreboard({
     }
     toast.success("Arena reativada!");
     await refreshArenaData();
+  };
+
+  const openWoDialog = (targetMatch: Match) => {
+    setErrorMsg(null);
+    setWoDialogMatch(targetMatch);
+    setWoWinnerId(targetMatch.player1_id ?? targetMatch.player2_id ?? "");
+  };
+
+  const handleConfirmWo = async () => {
+    if (!woDialogMatch || !woWinnerId || submittingRef.current) return;
+    submittingRef.current = true;
+    setErrorMsg(null);
+    setPendingAction(`wo:${woDialogMatch.id}`);
+    triggerHaptic();
+
+    const res = await recordMatchWoAction(woDialogMatch.id, woWinnerId);
+
+    submittingRef.current = false;
+    setPendingAction(null);
+
+    if (res.error) {
+      setErrorMsg(res.error);
+      toast.error(res.error);
+      return;
+    }
+
+    const isCurrentArenaMatch = match?.id === woDialogMatch.id;
+    setWoDialogMatch(null);
+    toast.success("Vitória por W.O. registrada!");
+
+    if (isCurrentArenaMatch && res.match) {
+      applyMatchSync(res.match, []);
+    }
+    await refreshArenaData();
+  };
+
+  const handleGenerateNextSwissRound = async () => {
+    if (userRole !== "admin" || submittingRef.current) return;
+    submittingRef.current = true;
+    setErrorMsg(null);
+    setPendingAction("next_round");
+
+    try {
+      if (match && match.status === "finished") {
+        const releaseRes = await releaseArenaAction(arena.id, {
+          returnPendingIfUnfinished: false,
+        });
+        if (releaseRes.error) {
+          setErrorMsg(releaseRes.error);
+          toast.error(releaseRes.error);
+          return;
+        }
+      }
+
+      const res = await generateNextSwissRoundAction(arena.tournament_id);
+      if (res.error) {
+        setErrorMsg(res.error);
+        toast.error(res.error);
+        return;
+      }
+
+      toast.success(
+        res.hadForcedRematch
+          ? `Rodada ${res.round} do Suíço gerada (com ajuste para evitar repetição)!`
+          : `Rodada ${res.round} do Suíço gerada com sucesso!`
+      );
+      await refreshArenaData();
+    } finally {
+      submittingRef.current = false;
+      setPendingAction(null);
+    }
   };
 
   const isBusy = pendingAction !== null;
@@ -676,6 +788,68 @@ export function RefereeScoreboard({
               </CardContent>
             </Card>
 
+            {userRole === "admin" && swissRoundState?.canGenerateNextRound && (
+              <Card className="border-primary/45 bg-gradient-to-r from-primary/15 via-card to-fire-orange/15">
+                <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-primary">
+                      Rodada {swissRoundState.currentRound} de{" "}
+                      {swissRoundState.totalSwissRounds} concluída
+                    </span>
+                    <h3 className="text-sm sm:text-base font-black text-foreground">
+                      Todas as partidas desta rodada foram finalizadas!
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      Gere a próxima rodada do Suíço direto daqui para continuar o torneio sem sair da arena.
+                    </p>
+                  </div>
+
+                  <Button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleGenerateNextSwissRound()}
+                    className="h-11 px-5 bg-primary hover:bg-primary/90 text-primary-foreground font-black text-xs sm:text-sm gap-2 shrink-0 shadow-md shadow-primary/20"
+                  >
+                    {pendingAction === "next_round" ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <ChevronRight className="h-4 w-4" />
+                    )}
+                    Gerar Rodada {swissRoundState.nextRoundNumber} do Suíço
+                  </Button>
+                </CardContent>
+              </Card>
+            )}
+
+            {userRole === "admin" &&
+              swissRoundState?.isSwissComplete &&
+              !swissRoundState.hasTopCut && (
+                <Card className="border-amber-500/40 bg-amber-500/10">
+                  <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-500">
+                        Fase Suíça Finalizada
+                      </span>
+                      <p className="text-xs sm:text-sm font-bold text-foreground">
+                        Todas as {swissRoundState.totalSwissRounds} rodadas suíças foram concluídas.
+                      </p>
+                    </div>
+                    <Link
+                      href={`/admin/torneios/${arena.tournament_id}/chaveamento`}
+                    >
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="h-10 px-4 font-bold text-xs gap-1.5"
+                      >
+                        <Trophy className="h-3.5 w-3.5" />
+                        Abrir Chaveamento / Top Cut
+                      </Button>
+                    </Link>
+                  </CardContent>
+                </Card>
+              )}
+
             {arena.status !== "maintenance" && pendingMatches.length > 0 && (
               <Card className="border-border/60 bg-card/60">
                 <CardContent className="p-4 space-y-3">
@@ -709,20 +883,37 @@ export function RefereeScoreboard({
                           </div>
                         </div>
 
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={isBusy}
-                          onClick={() => void handlePullPendingMatch(pm.id)}
-                          className="h-10 px-4 bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs gap-1.5 shrink-0"
-                        >
-                          {pendingAction === `assign:${pm.id}` ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Play className="h-3.5 w-3.5" />
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {pm.player1_id && pm.player2_id && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isBusy}
+                              onClick={() => openWoDialog(pm)}
+                              title="Registrar vitória por W.O."
+                              className="h-10 px-3 border-amber-500/40 text-amber-500 hover:bg-amber-500/10 font-bold text-xs gap-1"
+                            >
+                              <Flag className="h-3.5 w-3.5" />
+                              W.O.
+                            </Button>
                           )}
-                          Puxar para Arena
-                        </Button>
+
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={isBusy}
+                            onClick={() => void handlePullPendingMatch(pm.id)}
+                            className="h-10 px-4 bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs gap-1.5"
+                          >
+                            {pendingAction === `assign:${pm.id}` ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Play className="h-3.5 w-3.5" />
+                            )}
+                            Puxar para Arena
+                          </Button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -743,17 +934,27 @@ export function RefereeScoreboard({
                         <Trophy className="h-5 w-5" />
                       </div>
                       <div className="min-w-0">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-fire-yellow block">
-                          Partida Encerrada
-                        </span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-fire-yellow">
+                            Partida Encerrada
+                          </span>
+                          {match.is_wo && (
+                            <Badge className="bg-amber-500 text-slate-950 font-black text-[9px] px-1.5 py-0">
+                              W.O.
+                            </Badge>
+                          )}
+                        </div>
                         <h2 className="text-lg sm:text-xl font-black text-foreground truncate">
                           Vitória de {match.winner?.nickname ?? "Vencedor"}!
                         </h2>
                         <p className="text-xs text-muted-foreground">
-                          Placar final: {match.player1_score} × {match.player2_score}
-                          {lastGame
-                            ? ` • ${FINISH_TYPE_LABELS[lastGame.finish_type]} (+${lastGame.points_awarded})`
-                            : ""}
+                          {match.is_wo
+                            ? `Vitória por W.O. • Placar final: ${match.player1_score} × ${match.player2_score}`
+                            : `Placar final: ${match.player1_score} × ${match.player2_score}${
+                                lastGame
+                                  ? ` • ${FINISH_TYPE_LABELS[lastGame.finish_type]} (+${lastGame.points_awarded})`
+                                  : ""
+                              }`}
                         </p>
                       </div>
                     </div>
@@ -774,21 +975,50 @@ export function RefereeScoreboard({
                       Confirmar e Liberar Arena
                     </Button>
 
+                    {match.is_wo && games.length === 0 ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={isBusy}
+                        onClick={() => setResetConfirmOpen(true)}
+                        className="h-12 border-border/80 font-bold text-xs sm:text-sm gap-2"
+                      >
+                        <RotateCcw className="h-4 w-4" />
+                        Desfazer W.O. (0×0)
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={isBusy || games.length === 0}
+                        onClick={() => void handleUndo()}
+                        className="h-12 border-border/80 font-bold text-xs sm:text-sm gap-2"
+                      >
+                        {pendingAction === "undo" ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Undo2 className="h-4 w-4" />
+                        )}
+                        Desfazer Último Lance
+                      </Button>
+                    )}
+                  </div>
+
+                  {userRole === "admin" && swissRoundState?.canGenerateNextRound && (
                     <Button
                       type="button"
-                      variant="outline"
-                      disabled={isBusy || games.length === 0}
-                      onClick={() => void handleUndo()}
-                      className="h-12 border-border/80 font-bold text-xs sm:text-sm gap-2"
+                      disabled={isBusy}
+                      onClick={() => void handleGenerateNextSwissRound()}
+                      className="w-full h-11 bg-primary hover:bg-primary/90 text-primary-foreground font-black text-xs sm:text-sm gap-2 shadow-md shadow-primary/20"
                     >
-                      {pendingAction === "undo" ? (
+                      {pendingAction === "next_round" ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
                       ) : (
-                        <Undo2 className="h-4 w-4" />
+                        <ChevronRight className="h-4 w-4" />
                       )}
-                      Desfazer Último Lance
+                      Liberar Arena e Gerar Rodada {swissRoundState.nextRoundNumber} do Suíço
                     </Button>
-                  </div>
+                  )}
                 </CardContent>
               </Card>
             )}
@@ -1006,6 +1236,41 @@ export function RefereeScoreboard({
                           </button>
                         );
                       })}
+
+                      {/* Botão Tátil Warning (+1 ponto por 2 faltas no mesmo lançamento) */}
+                      <button
+                        type="button"
+                        disabled={
+                          isBusy ||
+                          match.status !== "in_progress" ||
+                          !side.playerId
+                        }
+                        onClick={() =>
+                          void handleScorePoint(side.playerId, "warning")
+                        }
+                        className="w-full min-h-[56px] rounded-xl border border-amber-500/45 bg-amber-500/10 hover:border-amber-500 active:bg-amber-500/20 px-3 py-2 flex items-center justify-between gap-2 text-left transition-all touch-manipulation active:scale-[0.97] disabled:opacity-45 disabled:pointer-events-none"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="h-9 w-10 sm:w-11 rounded-lg bg-amber-500/20 text-amber-500 flex items-center justify-center font-black text-sm sm:text-base shrink-0">
+                            {pendingAction === `${side.playerId}:warning` ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              `+${BX_WARNING_OPTION.points}`
+                            )}
+                          </span>
+
+                          <div className="min-w-0">
+                            <div className="font-black text-xs sm:text-sm text-foreground leading-tight">
+                              {BX_WARNING_OPTION.label}
+                            </div>
+                            <div className="text-[10px] text-amber-500/90 truncate">
+                              {BX_WARNING_OPTION.shortDesc}
+                            </div>
+                          </div>
+                        </div>
+
+                        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+                      </button>
                     </div>
                   </div>
                 );
@@ -1063,15 +1328,23 @@ export function RefereeScoreboard({
                             </div>
 
                             <div className="flex items-center gap-1.5 shrink-0">
-                              <span className="text-muted-foreground text-[11px]">
+                              <span
+                                className={`text-[11px] ${
+                                  game.finish_type === "warning"
+                                    ? "font-bold text-amber-500"
+                                    : "text-muted-foreground"
+                                }`}
+                              >
                                 {FINISH_TYPE_LABELS[game.finish_type]}
                               </span>
                               <Badge
                                 variant="outline"
                                 className={`font-black text-[11px] ${
-                                  isP1
-                                    ? "border-primary/40 text-primary"
-                                    : "border-fire-orange/40 text-fire-orange"
+                                  game.finish_type === "warning"
+                                    ? "border-amber-500/45 text-amber-500"
+                                    : isP1
+                                      ? "border-primary/40 text-primary"
+                                      : "border-fire-orange/40 text-fire-orange"
                                 }`}
                               >
                                 +{game.points_awarded}
@@ -1138,10 +1411,26 @@ export function RefereeScoreboard({
               </Button>
             )}
 
+            {match.status === "in_progress" &&
+              match.player1_id &&
+              match.player2_id && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isBusy}
+                  onClick={() => openWoDialog(match)}
+                  title="Encerrar partida por W.O."
+                  className="h-12 px-3.5 rounded-xl border-amber-500/45 text-amber-500 hover:bg-amber-500/10 text-xs font-bold gap-1.5 shrink-0"
+                >
+                  <Flag className="h-4 w-4" />
+                  <span>W.O.</span>
+                </Button>
+              )}
+
             <Button
               type="button"
               variant="destructive"
-              disabled={isBusy || games.length === 0}
+              disabled={isBusy || (games.length === 0 && !match.is_wo)}
               onClick={() => setResetConfirmOpen(true)}
               title="Reiniciar Placar (0×0)"
               className="h-12 px-3.5 rounded-xl text-xs font-bold gap-1.5 shrink-0"
@@ -1222,6 +1511,108 @@ export function RefereeScoreboard({
               Sim, Zerar Placar
             </Button>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Confirmação W.O. */}
+      <Dialog
+        open={Boolean(woDialogMatch)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setWoDialogMatch(null);
+        }}
+      >
+        <DialogContent className="max-w-sm bg-card border-border/80">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black text-foreground flex items-center gap-2">
+              <Flag className="h-4 w-4 text-amber-500" />
+              Registrar Vitória por W.O.
+            </DialogTitle>
+          </DialogHeader>
+
+          {woDialogMatch && (
+            <div className="space-y-3">
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                Selecione o Blader vencedor por W.O. O placar oficial será salvo como{" "}
+                <strong className="text-foreground">
+                  {woDialogMatch.target_score} × 0
+                </strong>{" "}
+                e computado normalmente no saldo do Suíço.
+              </p>
+
+              <div className="grid grid-cols-1 gap-2">
+                {[
+                  {
+                    id: woDialogMatch.player1_id ?? "",
+                    nick: woDialogMatch.player1?.nickname ?? "Blader 1",
+                    tone: "primary" as const,
+                  },
+                  {
+                    id: woDialogMatch.player2_id ?? "",
+                    nick: woDialogMatch.player2?.nickname ?? "Blader 2",
+                    tone: "fire" as const,
+                  },
+                ]
+                  .filter((p) => Boolean(p.id))
+                  .map((player) => {
+                    const selected = woWinnerId === player.id;
+                    return (
+                      <button
+                        key={player.id}
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => setWoWinnerId(player.id)}
+                        className={`p-3 rounded-xl border text-left transition-all flex items-center justify-between gap-2 ${
+                          selected
+                            ? player.tone === "primary"
+                              ? "border-primary bg-primary/15 text-foreground"
+                              : "border-fire-orange bg-fire-orange/15 text-foreground"
+                            : "border-border/60 bg-background/60 text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-bold uppercase text-muted-foreground">
+                            Vencedor por W.O.
+                          </div>
+                          <div className="text-sm font-black truncate">
+                            {player.nick}
+                          </div>
+                        </div>
+                        <Badge
+                          variant={selected ? "default" : "outline"}
+                          className="text-[10px] font-black shrink-0"
+                        >
+                          {selected ? `${woDialogMatch.target_score} × 0` : "Selecionar"}
+                        </Badge>
+                      </button>
+                    );
+                  })}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setWoDialogMatch(null)}
+                  className="text-xs"
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={isBusy || !woWinnerId}
+                  onClick={() => void handleConfirmWo()}
+                  className="bg-amber-500 hover:bg-amber-500/90 text-slate-950 text-xs font-black gap-1.5"
+                >
+                  {pendingAction === `wo:${woDialogMatch.id}` && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  Confirmar W.O.
+                </Button>
+              </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </div>

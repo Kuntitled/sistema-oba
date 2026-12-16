@@ -45,6 +45,7 @@ export async function getArenaLiveState(
       pendingMatches: [],
       player1Combos: [],
       player2Combos: [],
+      swissRoundState: null,
       bladers: [],
       schemaMissing: false,
     };

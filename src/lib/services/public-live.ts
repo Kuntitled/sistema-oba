@@ -24,7 +24,7 @@ const PUBLIC_PARTICIPANT_COLUMNS =
   "id, tournament_id, blader_id, seed, is_dropped, created_at" as const;
 
 const PUBLIC_MATCH_COLUMNS =
-  "id, tournament_id, arena_id, round, match_number, stage, bracket_label, player1_id, player2_id, player1_score, player2_score, target_score, winner_id, status, is_bye, is_tiebreaker, next_match_id, next_match_slot, loser_next_match_id, loser_next_match_slot, started_at, finished_at, created_at, updated_at" as const;
+  "id, tournament_id, arena_id, round, match_number, stage, bracket_label, player1_id, player2_id, player1_score, player2_score, target_score, winner_id, status, is_bye, is_wo, is_tiebreaker, next_match_id, next_match_slot, loser_next_match_id, loser_next_match_slot, started_at, finished_at, created_at, updated_at" as const;
 
 const PUBLIC_GAME_COLUMNS =
   "id, match_id, round_number, scoring_player_id, finish_type, points_awarded, player1_combo_id, player2_combo_id, created_at" as const;

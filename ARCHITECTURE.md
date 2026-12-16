@@ -140,6 +140,7 @@ A identidade visual foi extraída com precisão do logotipo oficial da **Organiz
 ### ✅ Fase 4 — Meta, Estatísticas Regionais, Performance de Peças & Ajustes de Operação (CONCLUÍDA)
 - [x] **Migration `012_match_games_combo_tracking.sql`:** colunas opcionais `player1_combo_id` e `player2_combo_id` em `match_games` com índices parciais e policies `SELECT` somente-leitura para `role = 'judge'` em inscrições aprovadas de torneios `ongoing`/`finished`.
 - [x] **Migration `013_decklist_reassembly.sql` & `014_security_rls_hardening.sql`:** remontagem controlada entre rodadas com pool imutável (`original_part_ids`) + versionamento (`is_active`), e hardening completo de RLS usando exclusivamente `app_metadata.role` (`is_admin()`, `is_judge()`).
+- [x] **Migration `015_warning_and_wo.sql` — Warning, W.O. & Fluxo Rápido na Arena:** suporte nativo a pontuação por `warning` (`+1` por 2 faltas no mesmo lançamento, avançando para os próximos combos sem contaminar `/estatisticas`), vitória por W.O. (`is_wo`, `4×0`) na arena/fila/editor e botão direto para Admins gerarem a próxima rodada do Suíço na tela da Arena (`/admin/arena/[id]`).
 - [x] **Rastreamento Manual de Combos, Remontagem & Edição na Arena (`/admin/arena/[id]`):** seleção manual nos chips `#1–#3` (sem avanço cíclico automático; `#4` oculto como reserva/depósito de peças extras tanto na inscrição quanto na remontagem em `ComboReassemblyClient.tsx`), inversão visual clara (`Esq ↔ Dir`) e edição/troca rápida direto na arena para juízes e admins (`ArenaComboEditDialog.tsx`) preservando o pool original e versionando `is_active`.
 - [x] **Validação Rigorosa de Combos (`combo-rules.ts` & `ComboBuilder.tsx`):** bloqueio no cliente e servidor para qualquer combo incompleto conforme o sistema (`BX`, `BXE`, `UX`, `UXE`, `CX`, `CXE`) com feedback visual exato das peças faltantes em inscrição, decklist admin, remontagem, edição na arena e Combo Favorito (respeitando `UXE` sem Ratchet e Ratchets `blocks_bit`).
 - [x] **Página Pública `/estatisticas` (`src/lib/services/stats.ts` + Recharts v3):** agregações server-side via `createAdminClient()` com filtros globais (Temporada, Modalidade, Formato/Ruleset), Panorama Geral, Performance por Peça (Win Rate, Pts/Round e Finishes aplicados/sofridos por peça), Censo Anônimo da Coleção (`blader_inventory`) e Confrontos Diretos (Head-to-Head via `/api/stats/head-to-head`).
@@ -233,7 +234,8 @@ Sistema OBA/
 │   │   ├── 011_tournament_friendly_category.sql        ← Modalidade amistoso em torneios (sem pontos/vitórias no ranking oficial)
 │   │   ├── 012_match_games_combo_tracking.sql          ← Rastreamento opcional de combos por round em match_games e leitura de decklists para juiz
 │   │   ├── 013_decklist_reassembly.sql                 ← Pool imutável original_part_ids e versionamento is_active para remontagem entre rodadas
-│   │   └── 014_security_rls_hardening.sql              ← Hardening RLS em todas as tabelas e migração de role para app_metadata (helpers is_admin/is_judge)
+│   │   ├── 014_security_rls_hardening.sql              ← Hardening RLS em todas as tabelas e migração de role para app_metadata (helpers is_admin/is_judge)
+│   │   └── 015_warning_and_wo.sql                    ← Tipo finish_type 'warning' em match_games e coluna is_wo em matches
 │   └── seed.sql                                        ← Dados de exemplo para desenvolvimento
 ├── public/
 │   ├── images/logo.jpg                 ← Logo oficial OBA (Curupira)
@@ -426,8 +428,8 @@ Sistema OBA/
 - `tournament_results`: Id, tournament_id, blader_id, final_position, swiss_wins, swiss_points, is_swiss_leader, swiss_leader_bonus, podium_points, points_earned (unique por tournament + blader e tournament + final_position).
 - `ranking`: Id, season_id, blader_id (unique por season + blader), total_points, tournaments_played, swiss_wins, podiums_count, first_places, second_places, third_places, best_podium, best_position, created_at, updated_at.
 - `arenas`: Id, tournament_id, name, display_order, status (`available`, `in_match`, `maintenance`), current_match_id, timestamps.
-- `matches`: Id, tournament_id, arena_id, round, match_number, stage (`swiss`, `top_cut`), bracket_label, player1_id, player2_id, player1_score, player2_score, target_score, winner_id, status (`pending`, `in_progress`, `finished`, `cancelled`), is_bye, is_tiebreaker, next_match_id, next_match_slot, loser_next_match_id, loser_next_match_slot, timestamps.
-- `match_games` (lance a lance): Id, match_id, round_number, scoring_player_id, finish_type (`spin`, `over`, `burst`, `xtreme`, `draw`), points_awarded, player1_combo_id, player2_combo_id, timestamp.
+- `matches`: Id, tournament_id, arena_id, round, match_number, stage (`swiss`, `top_cut`), bracket_label, player1_id, player2_id, player1_score, player2_score, target_score, winner_id, status (`pending`, `in_progress`, `finished`, `cancelled`), is_bye, is_wo, is_tiebreaker, next_match_id, next_match_slot, loser_next_match_id, loser_next_match_slot, timestamps.
+- `match_games` (lance a lance): Id, match_id, round_number, scoring_player_id, finish_type (`spin`, `over`, `burst`, `xtreme`, `warning`, `draw`), points_awarded, player1_combo_id, player2_combo_id, timestamp.
 
 ### Tabelas & Storage da Fase 3 (`005`–`009`)
 - `parts_catalog`: Id, name, aliases (`TEXT[]`), part_type (`blade`, `main_blade`, `metal_blade`, `over_blade`, `lock_chip`, `assist_blade`, `ratchet`, `bit`), line (`BX`, `BXE`, `UX`, `UXE`, `CX`, `CXE` ou `NULL` universal para `ratchet`/`bit`), `is_simple_ratchet`, `requires_simple_ratchet`, `blocks_bit`, is_active, timestamps (unique por `name + part_type`).

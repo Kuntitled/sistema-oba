@@ -624,6 +624,12 @@ export function TournamentEngineClient({
               </Badge>
             )}
 
+            {match.is_wo && (
+              <Badge className="bg-amber-500/20 text-amber-500 border-amber-500/40 text-[10px] font-bold">
+                W.O.
+              </Badge>
+            )}
+
             {match.arena && (
               <span className="text-[11px] font-semibold text-muted-foreground">
                 • {match.arena.name}
@@ -681,12 +687,18 @@ export function TournamentEngineClient({
                         ? "Burst"
                         : g.finish_type === "over"
                           ? "Over"
-                          : "Spin";
+                          : g.finish_type === "warning"
+                            ? "Warning"
+                            : "Spin";
                   return (
                     <Badge
                       key={g.id}
                       variant="outline"
-                      className="text-[9px] px-1.5 py-0 border-border/60 text-muted-foreground"
+                      className={`text-[9px] px-1.5 py-0 ${
+                        g.finish_type === "warning"
+                          ? "border-amber-500/40 text-amber-500"
+                          : "border-border/60 text-muted-foreground"
+                      }`}
                     >
                       R{g.round_number}: {scorerNick} • {finishLabel} (+
                       {g.points_awarded})

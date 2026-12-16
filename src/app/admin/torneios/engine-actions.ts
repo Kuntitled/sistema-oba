@@ -740,6 +740,7 @@ export async function recordManualMatchResultAction(params: {
       player2_score: finalP2Score,
       winner_id: params.winnerId,
       status: "finished",
+      is_wo: Boolean(params.isWalkover),
       started_at: match.started_at ?? nowIso,
       finished_at: nowIso,
     })
@@ -784,6 +785,7 @@ const VALID_EDITABLE_FINISHES = new Set<string>([
   "over",
   "burst",
   "xtreme",
+  "warning",
 ]);
 
 /**
@@ -1004,6 +1006,7 @@ export async function editMatchResultAction(params: EditMatchResultInput) {
       player2_score: finalP2Score,
       winner_id: params.winnerId,
       status: "finished",
+      is_wo: params.mode === "wo",
       started_at: match.started_at ?? nowIso,
       finished_at: match.finished_at ?? nowIso,
     })

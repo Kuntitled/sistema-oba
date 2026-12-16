@@ -814,6 +814,11 @@ export function BroadcastBoardClient({
                           {m.arena.name}
                         </span>
                       )}
+                      {m.is_wo && (
+                        <span className="px-1.5 py-0.5 rounded font-bold text-[10px] bg-amber-500/20 text-amber-400">
+                          W.O.
+                        </span>
+                      )}
                       <span
                         className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
                           m.is_bye

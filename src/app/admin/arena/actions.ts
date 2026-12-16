@@ -104,6 +104,7 @@ async function syncMatchFromGames(
       player2_score: player2Score,
       winner_id: winnerId,
       status: nextStatus,
+      is_wo: false,
       finished_at: nextFinishedAt,
     })
     .eq("id", match.id)
@@ -520,7 +521,7 @@ export async function recordMatchGameAction(
     return { error: "Identificador de partida ou Blader inválido." };
   }
 
-  if (!["spin", "over", "burst", "xtreme"].includes(finishType)) {
+  if (!["spin", "over", "burst", "xtreme", "warning"].includes(finishType)) {
     return { error: "Tipo de finish inválido." };
   }
 
@@ -607,6 +608,12 @@ export async function recordMatchGameAction(
     .single();
 
   if (insertError || !insertedGame) {
+    if (insertError?.code === "23514") {
+      return {
+        error:
+          "O banco ainda não foi atualizado para aceitar 'warning'. Execute a migration 015_warning_and_wo.sql no Supabase.",
+      };
+    }
     return {
       error: `Erro ao registrar ponto: ${insertError?.message ?? "tente novamente"}`,
     };
@@ -734,6 +741,7 @@ export async function resetMatchScoreAction(matchId: string) {
       player2_score: 0,
       winner_id: null,
       status: "in_progress",
+      is_wo: false,
       finished_at: null,
     })
     .eq("id", matchId)
@@ -757,6 +765,100 @@ export async function resetMatchScoreAction(matchId: string) {
   }
 
   revalidateArenaPaths(match.arena_id, match.tournament_id);
+  return {
+    success: true,
+    match: updatedMatch,
+    games: [] as MatchGameRow[],
+  };
+}
+
+export async function recordMatchWoAction(matchId: string, winnerId: string) {
+  const auth = await requireRole(["admin", "judge"]);
+  if (auth.error) return { error: auth.error };
+
+  if (!isValidUuid(matchId) || !isValidUuid(winnerId)) {
+    return { error: "Identificador de partida ou Blader inválido." };
+  }
+
+  const { data: match, error: matchError } = await auth.supabase
+    .from("matches")
+    .select("*")
+    .eq("id", matchId)
+    .maybeSingle();
+
+  if (matchError || !match) {
+    return { error: "Partida não encontrada." };
+  }
+
+  if (match.is_bye) {
+    return { error: "Partidas BYE já são definidas automaticamente." };
+  }
+
+  if (match.status === "cancelled") {
+    return { error: "Esta partida foi cancelada." };
+  }
+
+  if (match.status === "finished") {
+    return {
+      error: "Esta partida já foi finalizada. Reinicie o placar caso precise alterar.",
+    };
+  }
+
+  if (!match.player1_id || !match.player2_id) {
+    return {
+      error: "Os dois Bladers precisam estar definidos para aplicar W.O.",
+    };
+  }
+
+  if (winnerId !== match.player1_id && winnerId !== match.player2_id) {
+    return { error: "O vencedor selecionado não faz parte desta partida." };
+  }
+
+  const { error: deleteError } = await auth.supabase
+    .from("match_games")
+    .delete()
+    .eq("match_id", matchId);
+
+  if (deleteError) {
+    return { error: `Erro ao limpar lances anteriores: ${deleteError.message}` };
+  }
+
+  const target = match.target_score || POINTS_TO_WIN_MATCH;
+  const p1Score = winnerId === match.player1_id ? target : 0;
+  const p2Score = winnerId === match.player2_id ? target : 0;
+  const nowIso = new Date().toISOString();
+
+  const { data: updatedMatch, error: updateError } = await auth.supabase
+    .from("matches")
+    .update({
+      player1_score: p1Score,
+      player2_score: p2Score,
+      winner_id: winnerId,
+      status: "finished",
+      is_wo: true,
+      started_at: match.started_at ?? nowIso,
+      finished_at: nowIso,
+    })
+    .eq("id", matchId)
+    .select("*")
+    .single();
+
+  if (updateError || !updatedMatch) {
+    if (updateError?.code === "42703") {
+      return {
+        error:
+          "O banco ainda não possui a coluna is_wo. Execute a migration 015_warning_and_wo.sql no Supabase.",
+      };
+    }
+    return {
+      error: `Erro ao registrar W.O.: ${updateError?.message ?? "tente novamente"}`,
+    };
+  }
+
+  await syncTopCutAdvancement(auth.supabase, updatedMatch);
+
+  revalidateArenaPaths(match.arena_id, match.tournament_id);
+  revalidatePath("/estatisticas");
   return {
     success: true,
     match: updatedMatch,

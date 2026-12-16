@@ -152,7 +152,10 @@ export function LiveArenaCard({ arena, compact = false }: LiveArenaCardProps) {
             {match.status === "finished" && match.winner && (
               <div className="pt-1.5 border-t border-border/40 flex items-center justify-center gap-1.5 text-[11px] font-bold text-amber-500">
                 <Trophy className="h-3.5 w-3.5" />
-                <span>Vitória de {match.winner.nickname}</span>
+                <span>
+                  Vitória de {match.winner.nickname}
+                  {match.is_wo ? " (W.O.)" : ""}
+                </span>
               </div>
             )}
 

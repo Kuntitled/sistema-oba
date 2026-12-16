@@ -157,6 +157,7 @@ export const FINISH_POINTS: Record<FinishType, number> = {
   over: MATCH_POINTS.OVER_FINISH,
   burst: MATCH_POINTS.BURST_FINISH,
   xtreme: MATCH_POINTS.XTREME_FINISH,
+  warning: MATCH_POINTS.WARNING,
   draw: MATCH_POINTS.DRAW,
 } as const;
 
@@ -206,6 +207,7 @@ export const FINISH_TYPE_LABELS: Record<FinishType, string> = {
   over: "Over Finish",
   burst: "Burst Finish",
   xtreme: "Xtreme Finish",
+  warning: "Warning",
   draw: "Empate",
 } as const;
 

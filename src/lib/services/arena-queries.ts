@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { formatComboDisplay } from "@/lib/combo-rules";
+import { DEFAULT_SWISS_ROUNDS } from "@/lib/constants";
 import type { Database } from "@/types/database";
 import type {
   Arena,
@@ -45,7 +46,7 @@ export const SLIM_ARENA_SELECT =
   "id, tournament_id, name, display_order, status, current_match_id, created_at, updated_at" as const;
 
 export const SLIM_MATCH_SELECT =
-  "id, tournament_id, arena_id, round, match_number, stage, bracket_label, player1_id, player2_id, player1_score, player2_score, target_score, winner_id, status, is_bye, is_tiebreaker, next_match_id, next_match_slot, loser_next_match_id, loser_next_match_slot, started_at, finished_at, created_at, updated_at" as const;
+  "id, tournament_id, arena_id, round, match_number, stage, bracket_label, player1_id, player2_id, player1_score, player2_score, target_score, winner_id, status, is_bye, is_wo, is_tiebreaker, next_match_id, next_match_slot, loser_next_match_id, loser_next_match_slot, started_at, finished_at, created_at, updated_at" as const;
 
 export const SLIM_MATCH_GAME_SELECT =
   "id, match_id, round_number, scoring_player_id, finish_type, points_awarded, player1_combo_id, player2_combo_id, created_at" as const;
@@ -198,12 +199,23 @@ export async function fetchArenasOverview(
   return { arenas, schemaMissing: false };
 }
 
+export interface ArenaSwissRoundState {
+  currentRound: number;
+  totalSwissRounds: number;
+  unfinishedMatchesCount: number;
+  hasTopCut: boolean;
+  canGenerateNextRound: boolean;
+  nextRoundNumber: number;
+  isSwissComplete: boolean;
+}
+
 export interface ArenaLiveSnapshot {
   arena: Arena | null;
   games: MatchGame[];
   pendingMatches: Match[];
   player1Combos: ArenaPlayerComboOption[];
   player2Combos: ArenaPlayerComboOption[];
+  swissRoundState: ArenaSwissRoundState | null;
   combosSkipped?: boolean;
   schemaMissing: boolean;
 }
@@ -370,6 +382,7 @@ export async function fetchArenaLiveSnapshot(
       pendingMatches: [],
       player1Combos: [],
       player2Combos: [],
+      swissRoundState: null,
       schemaMissing: false,
     };
   }
@@ -388,6 +401,7 @@ export async function fetchArenaLiveSnapshot(
         pendingMatches: [],
         player1Combos: [],
         player2Combos: [],
+        swissRoundState: null,
         schemaMissing: true,
       };
     }
@@ -398,6 +412,7 @@ export async function fetchArenaLiveSnapshot(
       pendingMatches: [],
       player1Combos: [],
       player2Combos: [],
+      swissRoundState: null,
       schemaMissing: false,
     };
   }
@@ -409,40 +424,51 @@ export async function fetchArenaLiveSnapshot(
       pendingMatches: [],
       player1Combos: [],
       player2Combos: [],
+      swissRoundState: null,
       schemaMissing: false,
     };
   }
 
-  const [tournamentRes, currentMatchRes, gamesRes, pendingMatchesRes] =
-    await Promise.all([
-      supabase
-        .from("tournaments")
-        .select(SLIM_TOURNAMENT_SELECT)
-        .eq("id", arenaRow.tournament_id)
-        .maybeSingle(),
-      arenaRow.current_match_id
-        ? supabase
-            .from("matches")
-            .select(SLIM_MATCH_SELECT)
-            .eq("id", arenaRow.current_match_id)
-            .maybeSingle()
-        : Promise.resolve({ data: null as MatchRow | null, error: null }),
-      arenaRow.current_match_id
-        ? supabase
-            .from("match_games")
-            .select(SLIM_MATCH_GAME_SELECT)
-            .eq("match_id", arenaRow.current_match_id)
-            .order("round_number", { ascending: true })
-        : Promise.resolve({ data: [], error: null }),
-      supabase
-        .from("matches")
-        .select(SLIM_MATCH_SELECT)
-        .eq("tournament_id", arenaRow.tournament_id)
-        .eq("status", "pending")
-        .order("stage", { ascending: true })
-        .order("round", { ascending: true })
-        .order("match_number", { ascending: true }),
-    ]);
+  const [
+    tournamentRes,
+    currentMatchRes,
+    gamesRes,
+    pendingMatchesRes,
+    tournamentMatchesStatusRes,
+  ] = await Promise.all([
+    supabase
+      .from("tournaments")
+      .select(SLIM_TOURNAMENT_SELECT)
+      .eq("id", arenaRow.tournament_id)
+      .maybeSingle(),
+    arenaRow.current_match_id
+      ? supabase
+          .from("matches")
+          .select(SLIM_MATCH_SELECT)
+          .eq("id", arenaRow.current_match_id)
+          .maybeSingle()
+      : Promise.resolve({ data: null as MatchRow | null, error: null }),
+    arenaRow.current_match_id
+      ? supabase
+          .from("match_games")
+          .select(SLIM_MATCH_GAME_SELECT)
+          .eq("match_id", arenaRow.current_match_id)
+          .order("round_number", { ascending: true })
+      : Promise.resolve({ data: [], error: null }),
+    supabase
+      .from("matches")
+      .select(SLIM_MATCH_SELECT)
+      .eq("tournament_id", arenaRow.tournament_id)
+      .eq("status", "pending")
+      .order("stage", { ascending: true })
+      .order("round", { ascending: true })
+      .order("match_number", { ascending: true }),
+    supabase
+      .from("matches")
+      .select("stage, round, status, is_tiebreaker")
+      .eq("tournament_id", arenaRow.tournament_id)
+      .neq("status", "cancelled"),
+  ]);
 
   const allMatchesToHydrate: MatchRow[] = [];
   if (currentMatchRes.data) allMatchesToHydrate.push(currentMatchRes.data);
@@ -493,12 +519,48 @@ export async function fetchArenaLiveSnapshot(
     current_match: currentMatch,
   };
 
+  const statusRows = tournamentMatchesStatusRes.data ?? [];
+  const hasTopCut = statusRows.some((m) => m.stage === "top_cut");
+  const swissRows = statusRows.filter((m) => m.stage === "swiss");
+  const currentRound = swissRows
+    .filter((m) => !m.is_tiebreaker)
+    .reduce((max, m) => Math.max(max, m.round), 0);
+  const unfinishedMatchesCount = swissRows.filter(
+    (m) => m.status === "pending" || m.status === "in_progress"
+  ).length;
+  const totalSwissRounds =
+    tournamentRes.data?.swiss_rounds ?? DEFAULT_SWISS_ROUNDS;
+  const isSwissComplete =
+    currentRound > 0 &&
+    currentRound >= totalSwissRounds &&
+    unfinishedMatchesCount === 0;
+  const canGenerateNextRound = Boolean(
+    tournamentRes.data &&
+      tournamentRes.data.status !== "finished" &&
+      !hasTopCut &&
+      unfinishedMatchesCount === 0 &&
+      currentRound > 0 &&
+      currentRound < totalSwissRounds
+  );
+  const swissRoundState: ArenaSwissRoundState | null = tournamentRes.data
+    ? {
+        currentRound,
+        totalSwissRounds,
+        unfinishedMatchesCount,
+        hasTopCut,
+        canGenerateNextRound,
+        nextRoundNumber: currentRound + 1,
+        isSwissComplete,
+      }
+    : null;
+
   return {
     arena,
     games,
     pendingMatches,
     player1Combos: combosRes.player1Combos,
     player2Combos: combosRes.player2Combos,
+    swissRoundState,
     combosSkipped: shouldSkipCombos,
     schemaMissing: false,
   };

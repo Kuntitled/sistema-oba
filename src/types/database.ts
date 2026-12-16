@@ -498,6 +498,7 @@ export type Database = {
           winner_id: string | null;
           status: "pending" | "in_progress" | "finished" | "cancelled";
           is_bye: boolean;
+          is_wo: boolean;
           is_tiebreaker: boolean;
           next_match_id: string | null;
           next_match_slot: number | null;
@@ -524,6 +525,7 @@ export type Database = {
           winner_id?: string | null;
           status?: "pending" | "in_progress" | "finished" | "cancelled";
           is_bye?: boolean;
+          is_wo?: boolean;
           is_tiebreaker?: boolean;
           next_match_id?: string | null;
           next_match_slot?: number | null;
@@ -550,6 +552,7 @@ export type Database = {
           winner_id?: string | null;
           status?: "pending" | "in_progress" | "finished" | "cancelled";
           is_bye?: boolean;
+          is_wo?: boolean;
           is_tiebreaker?: boolean;
           next_match_id?: string | null;
           next_match_slot?: number | null;
@@ -618,7 +621,7 @@ export type Database = {
           match_id: string;
           round_number: number;
           scoring_player_id: string | null;
-          finish_type: "spin" | "over" | "burst" | "xtreme" | "draw";
+          finish_type: "spin" | "over" | "burst" | "xtreme" | "warning" | "draw";
           points_awarded: number;
           player1_combo_id: string | null;
           player2_combo_id: string | null;
@@ -629,7 +632,7 @@ export type Database = {
           match_id: string;
           round_number: number;
           scoring_player_id?: string | null;
-          finish_type: "spin" | "over" | "burst" | "xtreme" | "draw";
+          finish_type: "spin" | "over" | "burst" | "xtreme" | "warning" | "draw";
           points_awarded: number;
           player1_combo_id?: string | null;
           player2_combo_id?: string | null;
@@ -640,7 +643,7 @@ export type Database = {
           match_id?: string;
           round_number?: number;
           scoring_player_id?: string | null;
-          finish_type?: "spin" | "over" | "burst" | "xtreme" | "draw";
+          finish_type?: "spin" | "over" | "burst" | "xtreme" | "warning" | "draw";
           points_awarded?: number;
           player1_combo_id?: string | null;
           player2_combo_id?: string | null;
@@ -1113,7 +1116,7 @@ export type Database = {
       arena_status: "available" | "in_match" | "maintenance";
       match_stage: "swiss" | "top_cut";
       match_status: "pending" | "in_progress" | "finished" | "cancelled";
-      finish_type: "spin" | "over" | "burst" | "xtreme" | "draw";
+      finish_type: "spin" | "over" | "burst" | "xtreme" | "warning" | "draw";
       part_type:
         | "blade"
         | "main_blade"

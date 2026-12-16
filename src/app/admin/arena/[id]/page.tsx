@@ -26,6 +26,7 @@ export default async function AdminArenaJudgePage({
     pendingMatches,
     player1Combos,
     player2Combos,
+    swissRoundState,
     bladers,
     schemaMissing,
   } = liveState;
@@ -64,6 +65,7 @@ export default async function AdminArenaJudgePage({
       initialGames={games}
       initialPlayer1Combos={player1Combos}
       initialPlayer2Combos={player2Combos}
+      initialSwissRoundState={swissRoundState}
       pendingMatches={pendingMatches}
       bladers={bladers}
       parts={parts}

@@ -397,7 +397,7 @@ export function computePartPerformance(params: {
   let trackedComboRoundsCount = 0;
 
   for (const game of games) {
-    if (game.finish_type === "draw") continue;
+    if (game.finish_type === "draw" || game.finish_type === "warning") continue;
     addFinish(finishes, game.finish_type);
 
     const match = matchesById.get(game.match_id);
@@ -860,7 +860,9 @@ export async function getRegionalStatsData(filters?: {
       return a.name.localeCompare(b.name, "pt-BR");
     });
 
-  const nonDrawRoundsCount = games.filter((g) => g.finish_type !== "draw").length;
+  const nonDrawRoundsCount = games.filter(
+    (g) => g.finish_type !== "draw" && g.finish_type !== "warning"
+  ).length;
 
   return {
     seasons,
@@ -1037,7 +1039,7 @@ export async function getHeadToHeadStats(params: {
     const matchFinishesB = emptyFinishes();
 
     for (const g of gamesByMatchId.get(m.id) ?? []) {
-      if (g.finish_type === "draw") continue;
+      if (g.finish_type === "draw" || g.finish_type === "warning") continue;
       if (g.scoring_player_id === bladerA.id) {
         addFinish(matchFinishesA, g.finish_type);
         addFinish(finishesA, g.finish_type);
@@ -1318,7 +1320,9 @@ export async function getTournamentMetaBreakdown(
     approvedDecklistsCount: deckData.registrations.length,
     registeredCombosCount: totalCombos,
     matchesCount: finishedMatches.length,
-    roundsCount: games.filter((g) => g.finish_type !== "draw").length,
+    roundsCount: games.filter(
+      (g) => g.finish_type !== "draw" && g.finish_type !== "warning"
+    ).length,
     trackedComboRoundsCount: perf.trackedComboRoundsCount,
     finishes: perf.finishes,
     systemsUsage: perf.systemsUsage,
