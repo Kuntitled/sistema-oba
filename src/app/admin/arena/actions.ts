@@ -13,6 +13,10 @@ import {
 } from "@/lib/deck-reassembly";
 import { isValidUuid } from "@/lib/services/arena-queries";
 import { syncTopCutAdvancement } from "@/lib/services/bracket-advancement";
+import {
+  revertAutoPublishedTournamentIfReopened,
+  tryAutoPublishCompletedTournament,
+} from "@/lib/services/tournament-publish";
 import type { Database } from "@/types/database";
 import {
   FINISH_POINTS,
@@ -628,14 +632,31 @@ export async function recordMatchGameAction(
 
   await syncTopCutAdvancement(auth.supabase, syncResult.match);
 
-  revalidateArenaPaths(match.arena_id, match.tournament_id);
+  let tournamentAutoPublished = false;
   if (syncResult.match.status === "finished") {
+    const autoRes = await tryAutoPublishCompletedTournament(
+      match.tournament_id,
+      { releaseInMatchArenas: false }
+    );
+    tournamentAutoPublished = autoRes.autoPublished;
+    if (autoRes.autoPublished) {
+      revalidatePath("/", "layout");
+      revalidatePath("/torneios");
+      revalidatePath("/meu-painel");
+      if (autoRes.slug) {
+        revalidatePath(`/torneios/${autoRes.slug}`);
+        revalidatePath(`/torneios/${autoRes.slug}/telao`);
+      }
+    }
     revalidatePath("/estatisticas");
   }
+
+  revalidateArenaPaths(match.arena_id, match.tournament_id);
   return {
     success: true,
     match: syncResult.match,
     games: updatedGames,
+    tournamentAutoPublished,
   };
 }
 
@@ -688,6 +709,21 @@ export async function undoLastGameAction(matchId: string) {
   }
 
   await syncTopCutAdvancement(auth.supabase, syncResult.match);
+
+  if (match.status === "finished" && syncResult.match.status !== "finished") {
+    const revertRes = await revertAutoPublishedTournamentIfReopened(
+      match.tournament_id
+    );
+    if (revertRes.reverted) {
+      revalidatePath("/", "layout");
+      revalidatePath("/torneios");
+      revalidatePath("/estatisticas");
+      if (revertRes.slug) {
+        revalidatePath(`/torneios/${revertRes.slug}`);
+        revalidatePath(`/torneios/${revertRes.slug}/telao`);
+      }
+    }
+  }
 
   if (match.arena_id) {
     await auth.supabase
@@ -753,6 +789,21 @@ export async function resetMatchScoreAction(matchId: string) {
   }
 
   await syncTopCutAdvancement(auth.supabase, updatedMatch);
+
+  if (match.status === "finished") {
+    const revertRes = await revertAutoPublishedTournamentIfReopened(
+      match.tournament_id
+    );
+    if (revertRes.reverted) {
+      revalidatePath("/", "layout");
+      revalidatePath("/torneios");
+      revalidatePath("/estatisticas");
+      if (revertRes.slug) {
+        revalidatePath(`/torneios/${revertRes.slug}`);
+        revalidatePath(`/torneios/${revertRes.slug}/telao`);
+      }
+    }
+  }
 
   if (match.arena_id) {
     await auth.supabase
@@ -857,12 +908,26 @@ export async function recordMatchWoAction(matchId: string, winnerId: string) {
 
   await syncTopCutAdvancement(auth.supabase, updatedMatch);
 
+  const autoRes = await tryAutoPublishCompletedTournament(match.tournament_id, {
+    releaseInMatchArenas: false,
+  });
+  if (autoRes.autoPublished) {
+    revalidatePath("/", "layout");
+    revalidatePath("/torneios");
+    revalidatePath("/meu-painel");
+    if (autoRes.slug) {
+      revalidatePath(`/torneios/${autoRes.slug}`);
+      revalidatePath(`/torneios/${autoRes.slug}/telao`);
+    }
+  }
+
   revalidateArenaPaths(match.arena_id, match.tournament_id);
   revalidatePath("/estatisticas");
   return {
     success: true,
     match: updatedMatch,
     games: [] as MatchGameRow[],
+    tournamentAutoPublished: autoRes.autoPublished,
   };
 }
 

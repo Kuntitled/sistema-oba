@@ -132,7 +132,9 @@ export default async function TorneiosPage() {
                             {tournament.season.name}
                           </Badge>
                         )}
-                        {tournament.registration_status === "open" && (
+                        {tournament.registration_status === "open" &&
+                          tournament.status !== "ongoing" &&
+                          tournament.status !== "finished" && (
                           <Badge className="bg-emerald-600/15 text-emerald-500 border border-emerald-500/40 text-[11px] font-bold">
                             Inscrições Online •{" "}
                             {Number(tournament.entry_fee ?? 0) > 0

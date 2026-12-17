@@ -151,7 +151,10 @@ export function TournamentRegistrationClient({
   const entryFee = Number(tournament.entry_fee ?? 0);
   const isPaid = entryFee > 0;
   const pixReady = isPixConfigured(leagueSettings);
-  const regOpen = tournament.registration_status === "open";
+  const regOpen =
+    tournament.registration_status === "open" &&
+    tournament.status !== "ongoing" &&
+    tournament.status !== "finished";
   const isApproved = initialRegistration?.status === "approved";
   const isFull =
     !initialRegistration &&

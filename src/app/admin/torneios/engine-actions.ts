@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { POINTS_TO_WIN_MATCH } from "@/lib/constants";
+import { DEFAULT_SWISS_ROUNDS, POINTS_TO_WIN_MATCH } from "@/lib/constants";
 import {
   buildTopCutBracketPlan,
   computeFinalTournamentResults,
@@ -15,6 +15,10 @@ import {
   ensureSeasonForDate,
   recalculateSeasonRanking,
 } from "@/lib/services/ranking-recalc";
+import {
+  publishTournamentResultsAndRanking,
+  tryAutoPublishCompletedTournament,
+} from "@/lib/services/tournament-publish";
 import { fetchTournamentEngineSnapshot } from "@/lib/services/tournament-queries";
 import type { Database } from "@/types/database";
 import { FINISH_POINTS, type FinishType } from "@/types/domain";
@@ -212,7 +216,15 @@ export async function generateNextSwissRoundAction(tournamentId: string) {
     };
   }
 
+  const maxSwissRounds =
+    snapshot.tournament.swiss_rounds ?? DEFAULT_SWISS_ROUNDS;
   const nextRound = summary.currentSwissRound + 1;
+  if (nextRound > maxSwissRounds) {
+    return {
+      error: `Este torneio foi configurado com ${maxSwissRounds} rodada(s) suíça(s). Não é possível gerar a Rodada ${nextRound}.`,
+    };
+  }
+
   const { pairings, hadForcedRematch } = generateNextSwissRoundPairings(
     summary.standings,
     nextRound
@@ -271,15 +283,21 @@ export async function generateNextSwissRoundAction(tournamentId: string) {
 
   if (
     snapshot.tournament.status === "draft" ||
-    snapshot.tournament.status === "open"
+    snapshot.tournament.status === "open" ||
+    snapshot.tournament.registration_status !== "finished"
   ) {
     await auth.supabase
       .from("tournaments")
-      .update({ status: "ongoing" })
+      .update({
+        status: "ongoing",
+        registration_status: "finished",
+      })
       .eq("id", tournamentId);
   }
 
   revalidateTournamentViews(tournamentId);
+  revalidatePath(`/torneios/${snapshot.tournament.slug}`);
+  revalidatePath("/meu-painel");
   return { success: true, round: nextRound, hadForcedRematch };
 }
 
@@ -495,10 +513,12 @@ export async function generateTopCutBracketAction(
     .update({
       top_cut_size: topCutSize,
       status: "ongoing",
+      registration_status: "finished",
     })
     .eq("id", tournamentId);
 
   revalidateTournamentViews(tournamentId);
+  revalidatePath("/meu-painel");
   return { success: true };
 }
 
@@ -513,130 +533,27 @@ export async function finalizeAndPublishTournamentAction(
     return { error: "Torneio inválido." };
   }
 
-  const snapshot = await fetchTournamentEngineSnapshot(
+  const res = await publishTournamentResultsAndRanking(
     auth.supabase,
-    tournamentId
-  );
-
-  if (!snapshot.tournament) {
-    return { error: "Torneio não encontrado." };
-  }
-
-  const openMatches = snapshot.matches.filter(
-    (m) => m.status === "pending" || m.status === "in_progress"
-  );
-  if (openMatches.length > 0) {
-    return {
-      error: `Ainda existem ${openMatches.length} partida(s) em aberto ou ao vivo neste torneio.`,
-    };
-  }
-
-  const summary = computeSwissStandings(
-    snapshot.participants,
-    snapshot.matches,
-    snapshot.games,
+    tournamentId,
     {
-      format: snapshot.tournament.format,
-      topCutSize: snapshot.tournament.top_cut_size,
+      allowUnresolvedTie: options?.allowUnresolvedTie,
+      releaseInMatchArenas: true,
+      requireCompleteMatches: true,
     }
   );
 
-  if (summary.currentSwissRound === 0) {
-    return {
-      error: "Execute pelo menos 1 rodada antes de encerrar e publicar o torneio.",
-    };
-  }
-
-  if (
-    (summary.hasAbsoluteLeaderTie || summary.hasUnresolvedDecisiveTie) &&
-    !options?.allowUnresolvedTie
-  ) {
-    return {
-      error:
-        "Há empate em Vitórias/Derrotas e Saldo de Pontos em posição decisiva. Resolva com partida extra de desempate ou confirme prosseguir mesmo assim.",
-    };
-  }
-
-  if (snapshot.tournament.format === "swiss_top_cut") {
-    const hasTopCut = snapshot.matches.some(
-      (m) => m.stage === "top_cut" && m.status !== "cancelled"
-    );
-    if (!hasTopCut) {
-      return {
-        error:
-          "Este torneio é Suíço + Top Cut. Gere e finalize a chave Top Cut antes de encerrar.",
-      };
-    }
-  }
-
-  const previewResults = computeFinalTournamentResults(
-    snapshot.tournament,
-    snapshot.participants,
-    snapshot.matches,
-    snapshot.games
-  );
-
-  if (previewResults.length === 0) {
-    return { error: "Nenhum resultado disponível para publicar." };
-  }
-
-  await auth.supabase
-    .from("tournament_results")
-    .delete()
-    .eq("tournament_id", tournamentId);
-
-  const { error: insertError } = await auth.supabase
-    .from("tournament_results")
-    .insert(
-      previewResults.map((r) => ({
-        tournament_id: tournamentId,
-        blader_id: r.bladerId,
-        final_position: r.finalPosition,
-        swiss_wins: r.swissWins,
-        swiss_points: r.swissPoints,
-        is_swiss_leader: r.isSwissLeader,
-        swiss_leader_bonus: r.swissLeaderBonus,
-        podium_points: r.podiumPoints,
-        points_earned: r.pointsEarned,
-      }))
-    );
-
-  if (insertError) {
-    return {
-      error: `Erro ao gravar resultados oficiais: ${insertError.message}`,
-    };
-  }
-
-  let seasonId = snapshot.tournament.season_id;
-  if (!seasonId) {
-    seasonId = await ensureSeasonForDate(
-      auth.supabase,
-      snapshot.tournament.event_date
-    );
-  }
-
-  await auth.supabase
-    .from("tournaments")
-    .update({
-      status: "finished",
-      season_id: seasonId,
-    })
-    .eq("id", tournamentId);
-
-  await auth.supabase
-    .from("arenas")
-    .update({
-      status: "available",
-      current_match_id: null,
-    })
-    .eq("tournament_id", tournamentId)
-    .eq("status", "in_match");
-
-  if (seasonId) {
-    await recalculateSeasonRanking(auth.supabase, seasonId);
+  if (res.error) {
+    return { error: res.error };
   }
 
   revalidateTournamentViews(tournamentId);
+  revalidatePath("/estatisticas");
+  revalidatePath("/meu-painel");
+  if (res.slug) {
+    revalidatePath(`/torneios/${res.slug}`);
+    revalidatePath(`/torneios/${res.slug}/telao`);
+  }
   return { success: true };
 }
 
@@ -756,12 +673,28 @@ export async function recordManualMatchResultAction(params: {
 
   await syncTopCutAdvancement(auth.supabase, updatedMatch);
 
+  const autoRes = await tryAutoPublishCompletedTournament(match.tournament_id, {
+    releaseInMatchArenas: true,
+  });
+
   revalidateTournamentViews(match.tournament_id);
+  if (autoRes.autoPublished) {
+    revalidatePath("/estatisticas");
+    revalidatePath("/meu-painel");
+    if (autoRes.slug) {
+      revalidatePath(`/torneios/${autoRes.slug}`);
+      revalidatePath(`/torneios/${autoRes.slug}/telao`);
+    }
+  }
   if (match.arena_id) {
     revalidatePath(`/admin/arena/${match.arena_id}`);
   }
 
-  return { success: true, match: updatedMatch };
+  return {
+    success: true,
+    match: updatedMatch,
+    autoPublished: autoRes.autoPublished,
+  };
 }
 
 export interface EditableMatchGameInput {
@@ -1113,6 +1046,16 @@ export async function editMatchResultAction(params: EditMatchResultInput) {
         }
         recalculatedRanking = true;
       }
+    }
+  } else {
+    const autoRes = await tryAutoPublishCompletedTournament(
+      match.tournament_id,
+      {
+        releaseInMatchArenas: true,
+      }
+    );
+    if (autoRes.autoPublished) {
+      recalculatedRanking = true;
     }
   }
 

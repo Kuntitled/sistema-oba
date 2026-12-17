@@ -94,6 +94,13 @@ export async function submitTournamentRegistrationAction(payload: {
     return { error: "Torneio não encontrado." };
   }
 
+  if (tournament.status === "ongoing" || tournament.status === "finished") {
+    return {
+      error:
+        "Este torneio já foi iniciado ou encerrado e não aceita mais inscrições.",
+    };
+  }
+
   if (tournament.registration_status !== "open") {
     return {
       error: "As inscrições online para este torneio não estão abertas no momento.",

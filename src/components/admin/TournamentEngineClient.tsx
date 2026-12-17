@@ -39,6 +39,7 @@ import {
 } from "@/components/ui/dialog";
 import {
   ALLOWED_TOP_CUT_SIZES,
+  DEFAULT_SWISS_ROUNDS,
   OBA_SWISS_LEADER_BONUS,
   OBA_SWISS_TIEBREAK_LABEL,
   OBA_SWISS_WIN_POINTS,
@@ -1130,41 +1131,55 @@ export function TournamentEngineClient({
       {activeTab === "swiss" && (
         <div className="space-y-5">
           {/* Controle da Rodada */}
-          <Card className="border-border/60 bg-card/60">
-            <CardContent className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-0.5">
-                <div className="text-sm font-black text-foreground">
-                  Fase Suíça • Rodada atual: {swissSummary.currentSwissRound} /{" "}
-                  {tournament.swiss_rounds}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {swissSummary.unfinishedSwissMatchesCount > 0
-                    ? `${swissSummary.unfinishedSwissMatchesCount} partida(s) em aberto nesta rodada.`
-                    : "Todas as partidas suíças estão concluídas."}
-                </p>
-              </div>
+          {(() => {
+            const maxSwissRounds =
+              tournament.swiss_rounds ?? DEFAULT_SWISS_ROUNDS;
+            const reachedSwissLimit =
+              swissSummary.currentSwissRound >= maxSwissRounds;
 
-              <Button
-                type="button"
-                disabled={
-                  busyAction !== null ||
-                  tournament.status === "finished" ||
-                  hasTopCutMatches ||
-                  swissSummary.unfinishedSwissMatchesCount > 0 ||
-                  swissSummary.hasPendingTiebreaker
-                }
-                onClick={() => void handleGenerateNextSwissRound()}
-                className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs gap-1.5 h-10 px-4"
-              >
-                {busyAction === "swiss_round" ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Play className="h-4 w-4" />
-                )}
-                Gerar Rodada {swissSummary.currentSwissRound + 1}
-              </Button>
-            </CardContent>
-          </Card>
+            return (
+              <Card className="border-border/60 bg-card/60">
+                <CardContent className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="text-sm font-black text-foreground">
+                      Fase Suíça • Rodada atual: {swissSummary.currentSwissRound} /{" "}
+                      {maxSwissRounds}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {swissSummary.unfinishedSwissMatchesCount > 0
+                        ? `${swissSummary.unfinishedSwissMatchesCount} partida(s) em aberto nesta rodada.`
+                        : reachedSwissLimit
+                          ? `Todas as ${maxSwissRounds} rodada(s) suíça(s) configuradas foram concluídas.`
+                          : "Todas as partidas suíças estão concluídas."}
+                    </p>
+                  </div>
+
+                  <Button
+                    type="button"
+                    disabled={
+                      busyAction !== null ||
+                      tournament.status === "finished" ||
+                      hasTopCutMatches ||
+                      reachedSwissLimit ||
+                      swissSummary.unfinishedSwissMatchesCount > 0 ||
+                      swissSummary.hasPendingTiebreaker
+                    }
+                    onClick={() => void handleGenerateNextSwissRound()}
+                    className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs gap-1.5 h-10 px-4"
+                  >
+                    {busyAction === "swiss_round" ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Play className="h-4 w-4" />
+                    )}
+                    {reachedSwissLimit
+                      ? `Limite de ${maxSwissRounds} rodadas atingido`
+                      : `Gerar Rodada ${swissSummary.currentSwissRound + 1}`}
+                  </Button>
+                </CardContent>
+              </Card>
+            );
+          })()}
 
           {/* Alerta de Empate em Vitórias/Derrotas + Saldo de Pontos */}
           {swissSummary.hasUnresolvedDecisiveTie && (

@@ -35,9 +35,19 @@ export function TournamentStatusSelect({
       return;
     }
 
-    toast.success(
-      `Status do torneio alterado para "${TOURNAMENT_STATUS_LABELS[newStatus]}".`
-    );
+    if (newStatus === "finished" && res?.published) {
+      toast.success(
+        "Torneio encerrado! Pódio e Ranking da Temporada publicados automaticamente."
+      );
+    } else if (newStatus === "ongoing") {
+      toast.success(
+        "Torneio iniciado! As inscrições foram encerradas automaticamente."
+      );
+    } else {
+      toast.success(
+        `Status do torneio alterado para "${TOURNAMENT_STATUS_LABELS[newStatus]}".`
+      );
+    }
     router.refresh();
   };
 

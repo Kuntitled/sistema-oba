@@ -496,7 +496,15 @@ export function TournamentRegistrationsClient({
               className="h-8 rounded-md border border-input bg-background px-2.5 text-xs font-bold shadow-sm focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
             >
               <option value="closed">🔒 Fechadas</option>
-              <option value="open">🟢 Abertas</option>
+              <option
+                value="open"
+                disabled={
+                  tournament.status === "ongoing" ||
+                  tournament.status === "finished"
+                }
+              >
+                🟢 Abertas
+              </option>
               <option value="finished">🏁 Encerradas</option>
             </select>
           </div>

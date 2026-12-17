@@ -15,6 +15,7 @@ import {
   recalculateAllSeasonsRanking,
   recalculateSeasonRanking,
 } from "@/lib/services/ranking-recalc";
+import { publishTournamentResultsAndRanking } from "@/lib/services/tournament-publish";
 import type { Database } from "@/types/database";
 import type {
   TournamentCategory,
@@ -364,10 +365,14 @@ export async function createTournamentAction(formData: FormData) {
   const category: TournamentCategory = normalizeTournamentCategory(categoryRaw);
   const format = formatRaw as TournamentFormat;
   const status = statusRaw as TournamentStatus;
-  const registration_status = parseRegistrationStatus(
+  const parsedRegistrationStatus = parseRegistrationStatus(
     formData.get("registration_status"),
     "closed"
   );
+  const registration_status: TournamentRegistrationStatus =
+    status === "ongoing" || status === "finished"
+      ? "finished"
+      : parsedRegistrationStatus;
   const parsedFee = parseEntryFee(formData.get("entry_fee"));
   if (parsedFee.error) {
     return { error: parsedFee.error };
@@ -529,10 +534,33 @@ export async function updateTournamentAction(
   const category: TournamentCategory = normalizeTournamentCategory(categoryRaw);
   const format = formatRaw as TournamentFormat;
   const status = statusRaw as TournamentStatus;
-  const registration_status = parseRegistrationStatus(
+  const parsedRegistrationStatus = parseRegistrationStatus(
     formData.get("registration_status"),
     existing.registration_status
   );
+  const registration_status: TournamentRegistrationStatus =
+    status === "ongoing" || status === "finished"
+      ? "finished"
+      : parsedRegistrationStatus;
+
+  if (swiss_rounds < existing.swiss_rounds) {
+    const { data: playedRounds } = await auth.supabase
+      .from("matches")
+      .select("round")
+      .eq("tournament_id", tournamentId)
+      .eq("stage", "swiss")
+      .eq("is_tiebreaker", false)
+      .neq("status", "cancelled")
+      .order("round", { ascending: false })
+      .limit(1);
+
+    const maxPlayedRound = playedRounds?.[0]?.round ?? 0;
+    if (maxPlayedRound > swiss_rounds) {
+      return {
+        error: `Não é possível reduzir para ${swiss_rounds} rodada(s) suíça(s) porque a Rodada ${maxPlayedRound} já foi gerada.`,
+      };
+    }
+  }
   const parsedFee = formData.has("entry_fee")
     ? parseEntryFee(formData.get("entry_fee"))
     : { value: Number(existing.entry_fee ?? 0), error: null };
@@ -625,12 +653,19 @@ export async function updateTournamentAction(
     updatePayload.ruleset_id = parsedRuleset.value;
   }
 
-  const { data: tournament, error: updateError } = await auth.supabase
+  const wantsAutoFinishPublish =
+    status === "finished" && existing.status !== "finished";
+  if (wantsAutoFinishPublish) {
+    updatePayload.status = existing.status;
+  }
+
+  const { data: updatedBaseTournament, error: updateError } = await auth.supabase
     .from("tournaments")
     .update(updatePayload)
     .eq("id", tournamentId)
     .select()
     .single();
+  let tournament = updatedBaseTournament;
 
   if (updateError || !tournament) {
     if (isMissingColumnError(updateError)) {
@@ -695,8 +730,35 @@ export async function updateTournamentAction(
     }
   }
 
+  if (wantsAutoFinishPublish) {
+    const publishRes = await publishTournamentResultsAndRanking(
+      auth.supabase,
+      tournamentId,
+      {
+        allowUnresolvedTie: true,
+        releaseInMatchArenas: true,
+        requireCompleteMatches: true,
+        preserveManualResultsIfNoMatches: true,
+      }
+    );
+    if (publishRes.error) {
+      return { error: publishRes.error };
+    }
+    const { data: finishedTournament } = await auth.supabase
+      .from("tournaments")
+      .select()
+      .eq("id", tournamentId)
+      .single();
+    if (finishedTournament) {
+      tournament = finishedTournament;
+    }
+  }
+
   revalidatePath("/", "layout");
+  revalidatePath("/torneios");
+  revalidatePath("/estatisticas");
   revalidatePath(`/admin/torneios/${tournamentId}/inscricoes`);
+  revalidatePath(`/admin/torneios/${tournamentId}/chaveamento`);
   revalidatePath(`/torneios/${tournament.slug}`);
   revalidatePath("/meu-painel");
   return { success: true, tournament };
@@ -724,6 +786,26 @@ export async function updateTournamentRegistrationStatusAction(
     return { error: "Status de inscrição inválido." };
   }
 
+  const { data: existing } = await auth.supabase
+    .from("tournaments")
+    .select("slug, status")
+    .eq("id", tournamentId)
+    .maybeSingle();
+
+  if (!existing) {
+    return { error: "Torneio não encontrado." };
+  }
+
+  if (
+    registrationStatus === "open" &&
+    (existing.status === "ongoing" || existing.status === "finished")
+  ) {
+    return {
+      error:
+        "Não é possível reabrir inscrições de um torneio que já começou ou foi encerrado.",
+    };
+  }
+
   const { data: updated, error } = await auth.supabase
     .from("tournaments")
     .update({ registration_status: registrationStatus })
@@ -749,6 +831,8 @@ export async function updateTournamentRegistrationStatusAction(
 
 /**
  * Altera o status de um Torneio.
+ * Ao iniciar ("ongoing"), encerra inscrições automaticamente.
+ * Ao encerrar ("finished"), publica automaticamente resultados no Pódio e Ranking.
  */
 export async function updateTournamentStatusAction(
   tournamentId: string,
@@ -757,17 +841,66 @@ export async function updateTournamentStatusAction(
   const auth = await requireAdmin();
   if (auth.error) return { error: auth.error };
 
-  const { error } = await auth.supabase
+  if (!isValidUuid(tournamentId)) {
+    return { error: "Torneio inválido." };
+  }
+
+  if (newStatus === "finished") {
+    const publishRes = await publishTournamentResultsAndRanking(
+      auth.supabase,
+      tournamentId,
+      {
+        allowUnresolvedTie: true,
+        releaseInMatchArenas: true,
+        requireCompleteMatches: true,
+        preserveManualResultsIfNoMatches: true,
+      }
+    );
+
+    if (publishRes.error) {
+      return { error: publishRes.error };
+    }
+
+    revalidatePath("/", "layout");
+    revalidatePath("/torneios");
+    revalidatePath("/estatisticas");
+    revalidatePath("/admin/torneios");
+    revalidatePath("/admin/arenas");
+    revalidatePath(`/admin/torneios/${tournamentId}/chaveamento`);
+    revalidatePath(`/admin/torneios/${tournamentId}/inscricoes`);
+    revalidatePath("/meu-painel");
+    if (publishRes.slug) {
+      revalidatePath(`/torneios/${publishRes.slug}`);
+      revalidatePath(`/torneios/${publishRes.slug}/telao`);
+    }
+    return { success: true, published: Boolean(publishRes.published) };
+  }
+
+  const updatePayload: Database["public"]["Tables"]["tournaments"]["Update"] =
+    newStatus === "ongoing"
+      ? { status: "ongoing", registration_status: "finished" }
+      : { status: newStatus };
+
+  const { data: updated, error } = await auth.supabase
     .from("tournaments")
-    .update({ status: newStatus })
-    .eq("id", tournamentId);
+    .update(updatePayload)
+    .eq("id", tournamentId)
+    .select("slug")
+    .maybeSingle();
 
   if (error) {
     return { error: `Erro ao atualizar status: ${error.message}` };
   }
 
   revalidatePath("/", "layout");
-  return { success: true };
+  revalidatePath("/torneios");
+  revalidatePath("/admin/torneios");
+  revalidatePath(`/admin/torneios/${tournamentId}/inscricoes`);
+  revalidatePath("/meu-painel");
+  if (updated?.slug) {
+    revalidatePath(`/torneios/${updated.slug}`);
+  }
+  return { success: true, published: false };
 }
 
 /**
@@ -877,7 +1010,11 @@ export async function saveTournamentResultsAction(
 
   await auth.supabase
     .from("tournaments")
-    .update({ status: "finished", season_id: seasonId })
+    .update({
+      status: "finished",
+      registration_status: "finished",
+      season_id: seasonId,
+    })
     .eq("id", tournamentId);
 
   if (seasonId) {

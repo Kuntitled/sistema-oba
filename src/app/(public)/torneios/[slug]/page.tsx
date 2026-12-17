@@ -108,9 +108,13 @@ export default async function TorneioDetalhePage({
       existingRegData.originalPartIds.length > 0
   );
 
+  const registrationOpen =
+    tournament.registration_status === "open" &&
+    tournament.status !== "ongoing" &&
+    tournament.status !== "finished";
+
   const shouldLoadRegistrationCatalog =
-    tournament.registration_status === "open" ||
-    Boolean(existingRegData.registration);
+    registrationOpen || Boolean(existingRegData.registration);
 
   const entryFee = Number(tournament.entry_fee ?? 0);
 
@@ -127,8 +131,7 @@ export default async function TorneioDetalhePage({
   ]);
 
   const showRegistrationPriority =
-    tournament.registration_status === "open" ||
-    Boolean(existingRegData.registration);
+    registrationOpen || Boolean(existingRegData.registration);
 
   const safeMapsUrl = sanitizeHttpUrl(tournament.location_url);
 
@@ -191,7 +194,7 @@ export default async function TorneioDetalhePage({
             {tournament.season && (
               <Badge variant="secondary">{tournament.season.name}</Badge>
             )}
-            {tournament.registration_status === "open" && (
+            {registrationOpen && (
               <Badge className="bg-emerald-600 text-white font-bold">
                 Inscrições Abertas •{" "}
                 {entryFee > 0 ? formatCurrencyBRL(entryFee) : "Gratuito"}

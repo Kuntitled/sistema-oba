@@ -378,6 +378,11 @@ export function RefereeScoreboard({
         setSelectedP2ComboId((prev) => getNextComboSlotId(p2Allowed, prev));
       }
       if (res.match.status === "finished") {
+        if (res.tournamentAutoPublished) {
+          toast.success(
+            "Torneio concluído! Pódio e Ranking publicados automaticamente."
+          );
+        }
         void refreshArenaData();
       }
     }
@@ -526,7 +531,13 @@ export function RefereeScoreboard({
 
     const isCurrentArenaMatch = match?.id === woDialogMatch.id;
     setWoDialogMatch(null);
-    toast.success("Vitória por W.O. registrada!");
+    if (res.tournamentAutoPublished) {
+      toast.success(
+        "W.O. salvo e torneio concluído! Pódio e Ranking publicados automaticamente."
+      );
+    } else {
+      toast.success("Vitória por W.O. registrada!");
+    }
 
     if (isCurrentArenaMatch && res.match) {
       applyMatchSync(res.match, []);
