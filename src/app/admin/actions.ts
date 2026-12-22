@@ -1115,6 +1115,22 @@ export async function approveBladerClaimAction(claimId: string) {
       bladerUpdate.favorite_bit_id = alreadyLinkedBlader.favorite_bit_id;
     }
 
+    const oldPrefs = alreadyLinkedBlader.card_preferences;
+    const targetPrefs = targetBlader.card_preferences;
+    const hasOldPrefs =
+      oldPrefs !== null &&
+      typeof oldPrefs === "object" &&
+      !Array.isArray(oldPrefs) &&
+      Object.keys(oldPrefs).length > 0;
+    const hasTargetPrefs =
+      targetPrefs !== null &&
+      typeof targetPrefs === "object" &&
+      !Array.isArray(targetPrefs) &&
+      Object.keys(targetPrefs).length > 0;
+    if (!hasTargetPrefs && hasOldPrefs) {
+      bladerUpdate.card_preferences = oldPrefs;
+    }
+
     // 1. Migra inventário pessoal sem duplicar peças
     const { data: oldInv } = await client
       .from("blader_inventory")

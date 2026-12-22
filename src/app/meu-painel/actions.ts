@@ -7,6 +7,10 @@ import {
   isValidBeySystem,
   validateCompleteCombo,
 } from "@/lib/combo-rules";
+import {
+  cardPreferencesSchema,
+  type BladerCardPreferences,
+} from "@/lib/validations/card-preferences";
 import type { ComboSelection, PartRow } from "@/types/domain";
 
 async function requireAuthenticatedUser() {
@@ -433,4 +437,52 @@ export async function toggleInventoryPartAction(
 
   revalidatePath("/meu-painel");
   return { success: true };
+}
+
+export async function updateCardPreferencesAction(
+  rawPreferences: unknown
+): Promise<
+  | { success: true; preferences: BladerCardPreferences; error?: undefined }
+  | { success?: undefined; error: string }
+> {
+  const auth = await requireAuthenticatedUser();
+  if (auth.error || !auth.user) {
+    return { error: auth.error ?? "Não autenticado." };
+  }
+
+  const parsed = cardPreferencesSchema.safeParse(rawPreferences);
+  if (!parsed.success) {
+    return {
+      error:
+        parsed.error.issues[0]?.message ??
+        "Preferências de customização inválidas.",
+    };
+  }
+
+  const { data: updated, error } = await auth.supabase
+    .from("bladers")
+    .update({ card_preferences: parsed.data })
+    .eq("user_id", auth.user.id)
+    .select("id")
+    .maybeSingle();
+
+  if (error) {
+    if (
+      error.code === "42703" ||
+      error.message.includes("card_preferences")
+    ) {
+      return {
+        error:
+          "A migration 016 (card_preferences) ainda não foi executada no Supabase.",
+      };
+    }
+    return { error: `Erro ao salvar preferências: ${error.message}` };
+  }
+
+  if (!updated) {
+    return { error: "Perfil de Blader não encontrado para esta conta." };
+  }
+
+  revalidatePath("/meu-painel");
+  return { success: true, preferences: parsed.data };
 }

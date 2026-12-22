@@ -73,6 +73,7 @@ export function toSlimBladerRow(row: {
     favorite_assist_blade_id: null,
     favorite_ratchet_id: null,
     favorite_bit_id: null,
+    card_preferences: {},
   };
 }
 

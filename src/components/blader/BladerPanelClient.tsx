@@ -25,6 +25,8 @@ import {
   Users,
   Wrench,
   Link2,
+  Share2,
+  Sparkles,
 } from "lucide-react";
 import {
   Card,
@@ -42,7 +44,9 @@ import { BladerAvatar } from "@/components/shared/BladerAvatar";
 import { BladerCardModal } from "@/components/blader/BladerCardModal";
 import { ComboBuilder } from "@/components/blader/ComboBuilder";
 import { RetroactiveClaimDialog } from "@/components/blader/RetroactiveClaimDialog";
+import { BladerSocialCardClient } from "@/components/blader/BladerSocialCardClient";
 import { useToast } from "@/components/ui/toast-provider";
+import { normalizeCardPreferences } from "@/lib/validations/card-preferences";
 import { uploadBladerAvatar } from "@/lib/avatar-upload";
 import {
   formatComboDisplay,
@@ -109,7 +113,7 @@ export function BladerPanelClient({
   const router = useRouter();
   const toast = useToast();
   const [activeTab, setActiveTab] = React.useState<
-    "profile" | "collection" | "registrations"
+    "profile" | "social_card" | "collection" | "registrations"
   >("profile");
   const [claimDialogOpen, setClaimDialogOpen] = React.useState(false);
   const [cancellingClaim, setCancellingClaim] = React.useState(false);
@@ -241,6 +245,39 @@ export function BladerPanelClient({
       partsById,
     ]
   );
+
+  const initialCardPreferences = React.useMemo(
+    () => normalizeCardPreferences(blader.card_preferences),
+    [blader.card_preferences]
+  );
+
+  const socialCardLiveIdentity = React.useMemo(() => {
+    const comboDisplay = formatComboDisplay(livePreviewProfile.favoriteCombo);
+    return {
+      nickname: nickname.trim() || blader.nickname,
+      name: name.trim() || blader.name,
+      city: blader.city ?? null,
+      avatarUrl: avatarUrl.trim() || null,
+      bio: bio.trim() || null,
+      favoriteAnime: favoriteAnime.trim() || null,
+      favoriteCombo: comboDisplay.summaryText
+        ? {
+            system: comboDisplay.system,
+            summaryText: comboDisplay.summaryText,
+          }
+        : null,
+    };
+  }, [
+    livePreviewProfile.favoriteCombo,
+    nickname,
+    name,
+    blader.nickname,
+    blader.name,
+    blader.city,
+    avatarUrl,
+    bio,
+    favoriteAnime,
+  ]);
 
   const filteredParts = React.useMemo(() => {
     return parts.filter((part) => {
@@ -573,6 +610,23 @@ export function BladerPanelClient({
         <Button
           type="button"
           size="sm"
+          variant={activeTab === "social_card" ? "default" : "outline"}
+          onClick={() => setActiveTab("social_card")}
+          className="text-xs font-bold gap-1.5"
+        >
+          <Share2 className="h-3.5 w-3.5" />
+          Card Social
+          <Badge
+            variant="secondary"
+            className="text-[9px] px-1.5 py-0 h-4 font-black bg-fire-orange/20 text-fire-orange border-0"
+          >
+            NOVO
+          </Badge>
+        </Button>
+
+        <Button
+          type="button"
+          size="sm"
           variant={activeTab === "collection" ? "default" : "outline"}
           onClick={() => setActiveTab("collection")}
           className="text-xs font-bold gap-1.5"
@@ -595,6 +649,38 @@ export function BladerPanelClient({
 
       {/* ─── ABA 1: MEU PERFIL ───────────────────────────────────────────── */}
       {activeTab === "profile" && (
+        <div className="space-y-4">
+          <Card className="border-primary/40 bg-gradient-to-r from-primary/10 via-card/80 to-fire-orange/10">
+            <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <span className="h-8 w-8 rounded-lg bg-primary/20 border border-primary/40 flex items-center justify-center shrink-0">
+                  <Sparkles className="h-4 w-4 text-primary" />
+                </span>
+                <div className="space-y-0.5 text-xs">
+                  <div className="font-black text-foreground">
+                    Compartilhe suas estatísticas no Instagram ou WhatsApp
+                  </div>
+                  <p className="text-muted-foreground">
+                    Gere seu Card Social exclusivo em Story 9:16 ou Feed 4:5 com temas oficiais e paletas de personagens.
+                  </p>
+                </div>
+              </div>
+
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  setActiveTab("social_card");
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className="bg-primary hover:bg-primary/90 text-primary-foreground font-black text-xs gap-1.5 shrink-0"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                Gerar Card Social
+              </Button>
+            </CardContent>
+          </Card>
+
         <Card className="border-border/60 bg-card/60 overflow-visible">
           <CardHeader className="pb-3">
             <CardTitle className="text-base font-black text-foreground">
@@ -849,6 +935,17 @@ export function BladerPanelClient({
             </form>
           </CardContent>
         </Card>
+        </div>
+      )}
+
+      {/* ─── ABA CARD SOCIAL ─────────────────────────────────────────────── */}
+      {activeTab === "social_card" && (
+        <BladerSocialCardClient
+          bladerId={blader.id}
+          initialPreferences={initialCardPreferences}
+          liveIdentity={socialCardLiveIdentity}
+          fallbackSeasonLabel={baseCardProfile.seasonName}
+        />
       )}
 
       {/* ─── ABA 2: MINHA COLEÇÃO ────────────────────────────────────────── */}

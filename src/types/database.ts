@@ -63,6 +63,7 @@ export type Database = {
           favorite_assist_blade_id: string | null;
           favorite_ratchet_id: string | null;
           favorite_bit_id: string | null;
+          card_preferences: Json;
           is_active: boolean;
           created_at: string;
           updated_at: string;
@@ -83,6 +84,7 @@ export type Database = {
           favorite_assist_blade_id?: string | null;
           favorite_ratchet_id?: string | null;
           favorite_bit_id?: string | null;
+          card_preferences?: Json;
           is_active?: boolean;
           created_at?: string;
           updated_at?: string;
@@ -103,6 +105,7 @@ export type Database = {
           favorite_assist_blade_id?: string | null;
           favorite_ratchet_id?: string | null;
           favorite_bit_id?: string | null;
+          card_preferences?: Json;
           is_active?: boolean;
           created_at?: string;
           updated_at?: string;

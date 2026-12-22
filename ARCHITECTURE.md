@@ -149,6 +149,15 @@ A identidade visual foi extraída com precisão do logotipo oficial da **Organiz
 
 ---
 
+### ✅ Fase 5 — Gerador de Card Social Customizável (`/meu-painel`) (CONCLUÍDA & EM PRODUÇÃO)
+- [x] **Migration `016_phase5_blader_card_preferences.sql`:** adiciona `card_preferences JSONB NOT NULL DEFAULT '{}'::jsonb` (com constraint `jsonb_typeof = 'object'`) em `public.bladers`, reafirma policy RLS `"blader can update own profile"` (`auth.uid() = user_id AND is_active = true`) e adiciona trigger `guard_blader_self_update()` (usando `public.is_admin()` via `app_metadata.role`) bloqueando alterações de `id`, `user_id`, `is_active` e `created_at` por não-admins.
+- [x] **Endpoint Exclusivo (`GET /api/meu-painel/stats-card` + `src/lib/services/blader-stats-card.ts`):** exige sessão autenticada (`supabase.auth.getUser()`), busca exclusivamente o `blader` vinculado a `user_id = user.id` (nunca aceita `blader_id` externo), suporta `?season=<season_id|all>` (padrão: temporada ativa), projeções explícitas sem `select('*')`, isola rigorosamente `finish_type = 'warning'` e `'draw'` das métricas de finishes e calcula o combo mais usado via `match_games`. Responde com `Cache-Control: private, max-age=60`.
+- [x] **Validação Zod & Persistência (`src/lib/validations/card-preferences.ts` + `updateCardPreferencesAction`):** valida formato, tema, cor de destaque, paleta de personagem e toggles, salvando `card_preferences` em `public.bladers` para sincronização entre celular e PC.
+- [x] **Motor HTML5 Canvas 2D (`src/lib/canvas/blader-social-card.ts`):** renderização 100% client-side em **Story 9:16 (`1080×1920`)** e **Feed 4:5 (`1080×1350`)**, **4 temas visuais** (`oba_dark`, `cyber_neon`, `clean_light`, `gold_podium`), **8 swatches de destaque** e **9 paletas de personagens** (`Kasane Teto`, `Hatsune Miku`, `Shadow`, `Sonic`, `ValkyrieVolt`, `EVA-01`, `Susie`, `Kris`, `Spamton`), avatar carregado via proxy `/api/bladers/[id]/avatar` sem erro de CORS (fallback para iniciais), blocos configuráveis e rodapé oficial da OBA.
+- [x] **UI Mobile-First Exclusiva (`BladerSocialCardClient.tsx` em `/meu-painel`):** nova aba **"Card Social"** em `BladerPanelClient.tsx` (e atalho rápido em *Meu Perfil*, mantendo o `BladerCardModal` público inalterado) com preview ao vivo instantâneo, seletor de período (Temporada Atual vs. Carreira Geral), compartilhamento nativo via Web Share API (`navigator.share({ files })`), download direto via `canvas.toBlob()` e cópia de imagem/legenda.
+
+---
+
 ## ⚖️ Regras de Negócio Estabelecidas (Regulamento Oficial OBA)
 
 Todas as regras estão centralizadas em [`src/lib/constants.ts`](file:///home/kuntitled/Projects/Sistema%20OBA/src/lib/constants.ts) para facilitar alterações decididas pela diretoria:
@@ -236,7 +245,8 @@ Sistema OBA/
 │   │   ├── 012_match_games_combo_tracking.sql          ← Rastreamento opcional de combos por round em match_games e leitura de decklists para juiz
 │   │   ├── 013_decklist_reassembly.sql                 ← Pool imutável original_part_ids e versionamento is_active para remontagem entre rodadas
 │   │   ├── 014_security_rls_hardening.sql              ← Hardening RLS em todas as tabelas e migração de role para app_metadata (helpers is_admin/is_judge)
-│   │   └── 015_warning_and_wo.sql                    ← Tipo finish_type 'warning' em match_games e coluna is_wo em matches
+│   │   ├── 015_warning_and_wo.sql                    ← Tipo finish_type 'warning' em match_games e coluna is_wo em matches
+│   │   └── 016_phase5_blader_card_preferences.sql    ← Coluna card_preferences JSONB em bladers e trigger guard_blader_self_update()
 │   └── seed.sql                                        ← Dados de exemplo para desenvolvimento
 ├── public/
 │   ├── images/logo.jpg                 ← Logo oficial OBA (Curupira)
@@ -291,6 +301,8 @@ Sistema OBA/
     │   │   ├── auth/login/route.ts     ← Endpoint same-origin de login com gravação segura de cookies
     │   │   ├── bladers/[id]/avatar/route.ts ← Proxy same-origin de avatar para renderização PNG sem taint
     │   │   ├── bladers/[id]/card/route.ts ← Endpoint público do Card do Blader
+    │   │   ├── meu-painel/
+    │   │   │   └── stats-card/route.ts ← Endpoint privado de estatísticas do Card Social (private, max-age=60)
     │   │   ├── public/
     │   │   │   ├── home-live/route.ts  ← Status ao vivo da Home cacheado na CDN (s-maxage=10)
     │   │   │   └── tournaments/[slug]/live/route.ts ← Payload enxuto ao vivo para espectadores/telão cacheado na CDN (s-maxage=5)
@@ -337,6 +349,7 @@ Sistema OBA/
     │   │   ├── BladerCardModal.tsx
     │   │   ├── BladerOnboardingClient.tsx
     │   │   ├── BladerPanelClient.tsx
+    │   │   ├── BladerSocialCardClient.tsx ← Customizador mobile-first do Card Social (exclusivo de /meu-painel)
     │   │   ├── BladersGridClient.tsx
     │   │   ├── ComboBuilder.tsx
     │   │   ├── PartSearchSelect.tsx
@@ -375,6 +388,8 @@ Sistema OBA/
     │   ├── auth-roles.ts               ← Papéis (admin, judge, blader), regras de acesso e redirects pós-login
     │   ├── avatar-upload.ts            ← Crop quadrado, compressão WebP 400x400 e upload no bucket avatars
     │   ├── banlist-card-canvas.ts      ← Renderizador Canvas 2D de cards de ban-list OBA para divulgação PNG
+    │   ├── canvas/
+    │   │   └── blader-social-card.ts   ← Renderizador Canvas 2D do Card Social do Blader (Story/Feed, 4 temas, 9 paletas de personagens)
     │   ├── combo-rules.ts              ← Regras dos 6 sistemas, compatibilidade e validação de decklist
     │   ├── constants.ts                ← Regras de pontuação, finishes BX e constantes da liga
     │   ├── deck-reassembly.ts          ← Validação de pool original (multiset) e elegibilidade entre rodadas
@@ -386,6 +401,8 @@ Sistema OBA/
     │   ├── receipt-upload.ts           ← Compressão client-side e upload privado no bucket receipts
     │   ├── tournament-card-canvas.ts   ← Renderizador Canvas 2D e legenda de cards de torneio OBA (4:5, 1:1, 9:16) + QR Code
     │   ├── utils.ts                    ← Helper cn()
+    │   ├── validations/
+    │   │   └── card-preferences.ts     ← Schema Zod, temas, swatches e 9 paletas de personagens do Card Social
     │   ├── engine/
     │   │   └── tournament-engine.ts    ← Motor puro OBA (Suíço, Finishes, Tiebreaker, Top Cut)
     │   ├── services/                   ← Consultas e regras de aplicação no Supabase
@@ -394,6 +411,7 @@ Sistema OBA/
     │   │   ├── arenas.ts
     │   │   ├── blader-card.ts
     │   │   ├── blader-combos.ts
+    │   │   ├── blader-stats-card.ts    ← Queries enxutas privadas do Card Social (isolando warning e combo mais usado via match_games)
     │   │   ├── bracket-advancement.ts
     │   │   ├── league.ts
     │   │   ├── parts.ts
@@ -424,7 +442,7 @@ Sistema OBA/
 
 ### Tabelas em Produção e Fase 2 (`001`–`004`)
 - `seasons`: Id, year (único), name, starts_at, ends_at, is_active (índice parcial único para temporada ativa), timestamps.
-- `bladers`: Id, user_id (único/opcional), name, nickname (único), city, avatar_url, bio (máx. 160 chars), favorite_anime, favorite_system (`BX | BXE | UX | UXE | CX | CXE`), favorite_blade_id, favorite_lock_chip_id, favorite_over_blade_id, favorite_assist_blade_id, favorite_ratchet_id, favorite_bit_id, is_active, timestamps.
+- `bladers`: Id, user_id (único/opcional), name, nickname (único), city, avatar_url, bio (máx. 160 chars), favorite_anime, favorite_system (`BX | BXE | UX | UXE | CX | CXE`), favorite_blade_id, favorite_lock_chip_id, favorite_over_blade_id, favorite_assist_blade_id, favorite_ratchet_id, favorite_bit_id, card_preferences (`JSONB`, preferências do Card Social da Fase 5), is_active, timestamps.
 - `tournaments`: Id, season_id, ruleset_id, name, slug (único), description, location, event_date, category (`semanal`, `oficial`), format (`swiss_top_cut`, `swiss_only`, legados `swiss`, `single_elim`, `double_elim`), swiss_rounds, top_cut_size (`4`, `8`, `16`), status (`draft`, `open`, `ongoing`, `finished`), registration_status (`closed`, `open`, `finished`), entry_fee, max_players, created_by, timestamps.
 - `tournament_participants`: Id, tournament_id, blader_id, seed, is_dropped, created_at (unique por tournament + blader).
 - `tournament_results`: Id, tournament_id, blader_id, final_position, swiss_wins, swiss_points, is_swiss_leader, swiss_leader_bonus, podium_points, points_earned (unique por tournament + blader e tournament + final_position).
@@ -490,7 +508,7 @@ NEXT_PUBLIC_APP_URL=https://sistema-oba-alpha.vercel.app
 
 ## 🎯 Status Atual & Próximos Passos
 
-Com as **Fases 1, 2, 3 e 4** implementadas, o Sistema OBA cobre integralmente o ciclo competitivo da **Organização de Beyblade do Amazonas (OBA)**: ranking anual, motor Suíço + Top Cut ao vivo, gestão de catálogo/formatos, inscrições online com PIX e decklists, arbitragem por juízes com rastreamento de combos por round e inteligência de meta/estatísticas regionais.
+Com as **Fases 1, 2, 3, 4 e 5** implementadas, o Sistema OBA cobre integralmente o ciclo competitivo da **Organização de Beyblade do Amazonas (OBA)**: ranking anual, motor Suíço + Top Cut ao vivo, gestão de catálogo/formatos, inscrições online com PIX e decklists, arbitragem por juízes com rastreamento de combos por round, inteligência de meta/estatísticas regionais e Gerador de Card Social customizável exclusivo para cada Blader autenticado.
 
 ---
 

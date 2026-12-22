@@ -75,6 +75,7 @@ function toPublicBladerRow(row: SlimBladerRow): BladerRow {
     favorite_assist_blade_id: null,
     favorite_ratchet_id: null,
     favorite_bit_id: null,
+    card_preferences: {},
     is_active: row.is_active,
     created_at: row.created_at,
     updated_at: row.updated_at,
